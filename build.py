@@ -11,6 +11,7 @@ import portrait_iso
 import season_iso
 import skin_tones
 import texture_iso_workspace
+from build_cache import BuildCache
 
 SOURCE = Path(r"C:\Tools\isos\ESPN NBA 2K5 (Europe).iso")
 OUTPUT_DIR = Path(r"C:\Tools\isos")
@@ -28,6 +29,49 @@ def build_roster(*args: str, suppress_non_proa: bool = True) -> None:
     run("build_roster.py", *args, *(["--suppress-non-proa"] if suppress_non_proa else []))
 
 
+def prepare_assets(cache: BuildCache, *, rematch_faces: bool = False) -> None:
+    workspace = cache.workspace
+    palettes = workspace / "team_palettes"
+
+    def roster() -> dict:
+        run("player_database.py")
+        run("crop_headshots.py", "--season", cache.season)
+        checkpoint = cache.roster_inputs() if cache.enabled else None
+        args = ("--season", cache.season, "--iso-source", str(SOURCE), "--team-palettes", str(palettes))
+        build_roster(*args, "--prepare-faces", suppress_non_proa=cache.suppress_non_proa)
+        run("face_embed.py")
+        run("face_match.py", *(["--rematch"] if rematch_faces else []),
+            "--iso-source", str(SOURCE), "--repack-archive")
+        final = cache.roster_inputs() if cache.enabled else None
+        if checkpoint is not None and final is not None:
+            for field in ("workbook", "headshots"):
+                if checkpoint["generated"][field] != final["generated"][field]:
+                    raise ValueError(f"Roster {field} changed during face preparation; rerun the build")
+            if checkpoint["generated"]["models"] and checkpoint["generated"]["models"] != final["generated"]["models"]:
+                raise ValueError("Face models changed during preparation; rerun the build")
+        build_roster(*args, suppress_non_proa=cache.suppress_non_proa)
+        if final is not None and final != cache.roster_inputs():
+            raise ValueError("Roster inputs changed during final preparation; rerun the build")
+        return {}
+
+    cache.run_stage("roster", cache.roster_inputs, roster, cache.roster_artifacts, force=rematch_faces)
+
+    def skin_masters() -> dict:
+        with SOURCE.open("rb") as stream:
+            return skin_tones.populate_workspace(stream, workspace)
+
+    skins = cache.run_stage("skins", lambda: cache.visual_inputs("skins"), skin_masters,
+                            lambda report: cache.visual_artifacts("skins", report))
+    print(f"Skin textures: {skins['masters']} masters for {skins['players']} players.", flush=True)
+    portraits = cache.run_stage("portraits", lambda: cache.visual_inputs("portraits"),
+                                lambda: portrait_iso.populate(ROSTER, workspace),
+                                lambda report: cache.visual_artifacts("portraits", report))
+    for key in ("missing_headshots", "suppressed_portraits"):
+        if portraits[key]:
+            print(f"Warning: {key}: {', '.join(map(str, portraits[key]))}", flush=True)
+    print(f"Portraits: {portraits['generated']} generated and {portraits['placeholders']} placeholders.", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--season", default=SEASON, help="season in consecutive YYYY_YYYY form")
@@ -37,6 +81,8 @@ def main() -> None:
                         help="use the three stock low-detail hair meshes instead of the approved per-style set")
     parser.add_argument("--keep-non-proa-ratings", action="store_true",
                         help="keep inherited NBA/legend ratings instead of resetting their visible attributes to 50")
+    parser.add_argument("--no-cache", action="store_true",
+                        help="rerun all preparation stages; native texture encoding caches remain enabled")
     args = parser.parse_args()
     years = args.season.split("_")
     if (len(years) != 2 or not all(len(year) == 4 and year.isdecimal() for year in years)
@@ -54,27 +100,17 @@ def main() -> None:
     for filename in ("_iso_logos.json", "_iso_uniforms.json", "_iso_textures.json"):
         if not (workspace / filename).is_file():
             parser.error(f"Missing native workspace manifest: {workspace / filename}")
-    run("player_database.py")
-    run("crop_headshots.py", "--season", args.season)
-    roster_args = ("--season", args.season, "--iso-source", str(SOURCE), "--team-palettes", str(palettes))
-    build_roster(*roster_args, "--prepare-faces", suppress_non_proa=not args.keep_non_proa_ratings)
-    run("face_embed.py")
-    run("face_match.py", *(["--rematch"] if args.rematch_faces else []),
-        "--iso-source", str(SOURCE), "--repack-archive")
-    build_roster(*roster_args, suppress_non_proa=not args.keep_non_proa_ratings)
-    with SOURCE.open("rb") as stream:
-        skins = skin_tones.populate_workspace(stream, workspace)
-    print(f"Updated {skins['masters']} skin texture masters for {skins['players']} players.", flush=True)
-    portraits = portrait_iso.populate(ROSTER, workspace)
-    for key in ("missing_headshots", "suppressed_portraits"):
-        if portraits[key]:
-            print(f"Warning: {key}: {', '.join(map(str, portraits[key]))}", flush=True)
-    print(f"Updated {portraits['generated']} portraits and {portraits['placeholders']} placeholders.", flush=True)
-    report = season_iso.build_named(SOURCE, OUTPUT_DIR, ROSTER, palettes, stats_year=int(years[0]),
-                                    skin_plan=skin_tones.PLAN, texture_workspace=workspace,
-                                    basic_meshes=args.basic_meshes)
-    if args.card:
-        run("card_patch.py", "--bin", str(ROSTER), "--card", str(args.card))
+    try:
+        with BuildCache(ROOT, workspace, SOURCE, args.season, not args.keep_non_proa_ratings,
+                        enabled=not args.no_cache) as cache:
+            prepare_assets(cache, rematch_faces=args.rematch_faces)
+            report = season_iso.build_named(SOURCE, OUTPUT_DIR, ROSTER, palettes, stats_year=int(years[0]),
+                                            skin_plan=skin_tones.PLAN, texture_workspace=workspace,
+                                            basic_meshes=args.basic_meshes)
+            if args.card:
+                run("card_patch.py", "--bin", str(ROSTER), "--card", str(args.card))
+    except (ValueError, OSError) as error:
+        parser.exit(1, f"Build refused: {error}\n")
     print(f"\nBuilt {report['output']} (build 0x{report['build_id']['value']})")
 
 
