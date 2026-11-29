@@ -1,36 +1,38 @@
 {
   "schema": 1,
   "team": {
-    "colorjersey1": "#187438",
-    "colorjersey2": "#211c1d",
-    "colorui1": "#187438",
-    "colorui2": "#211c1d"
+    "colorprimary": "#025640",
+    "colorsecondary": "#EEEEEE",
+    "colorjersey1": "#025640",
+    "colorjersey2": "#025640",
+    "colorui1": "#025640",
+    "colorui2": "#025640"
   },
   "uniforms": {
     "alt": {
       "names": {
-        "mode": "palette",
-        "fill": "#CED3D6",
+        "mode": "monochrome",
+        "fill": "#eeeeee",
         "outline1": "#C50040",
         "outline2": "#F7F3F4"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#CED3D6",
+        "mode": "monochrome",
+        "fill": "#eeeeee",
         "outline1": "#730E45",
         "outline2": "#010D3F"
       }
     },
     "away": {
       "names": {
-        "mode": "palette",
-        "fill": "#CED3D6",
+        "mode": "monochrome",
+        "fill": "#eeeeee",
         "outline1": "#C50040",
         "outline2": "#F7F3F4"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#CED3D6",
+        "mode": "monochrome",
+        "fill": "#eeeeee",
         "outline1": "#730E45",
         "outline2": "#010D3F"
       },
@@ -53,9 +55,9 @@
     }
   },
   "court": {
-    "mode": "original",
-    "primary": "#2C4B99",
-    "secondary": "#203864",
-    "lines": "#FFFFFF"
+    "mode": "recolour",
+    "primary": "#alpha",
+    "secondary": "#alpha",
+    "lines": "#111111"
   }
 }

@@ -24,7 +24,7 @@ class TeamPaletteTests(unittest.TestCase):
         self.assertFalse((palettes.DEFAULT_WS.parent / "lettering").exists())
         self.assertEqual(len(list(palettes.DEFAULT_WS.rglob("colours.json"))), 30)
 
-    def test_schema_rejects_unknown_missing_invalid_and_alpha_values(self):
+    def test_schema_rejects_unknown_missing_and_invalid_values(self):
         mutations = [
             lambda c: c.update(extra=True),
             lambda c: c["team"].pop("colorui1"),
@@ -35,6 +35,8 @@ class TeamPaletteTests(unittest.TestCase):
             lambda c: c["uniforms"]["home"]["names"].update(fill="#GGGGGG"),
             lambda c: c["court"].update(mode="silent"),
             lambda c: c["court"].update(lines=[255, 255, 255]),
+            lambda c: c["court"].update(lines="alpha"),
+            lambda c: c["court"].update(primary="Alpha"),
             lambda c: c["uniforms"].update(fake=c["uniforms"]["home"]),
         ]
         for mutate in mutations:
@@ -42,6 +44,11 @@ class TeamPaletteTests(unittest.TestCase):
             mutate(value)
             with self.assertRaises(ValueError):
                 palettes.validate(value)
+
+    def test_court_primary_and_secondary_accept_full_alpha(self):
+        value = config()
+        value["court"].update(primary="alpha", secondary="alpha")
+        self.assertEqual(palettes.validate(value)["court"], value["court"])
 
     def test_extra_team_colours_are_optional_and_preserved_when_present(self):
         value = config()

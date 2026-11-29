@@ -46,7 +46,8 @@ def validate(value: object) -> dict:
             or court["mode"] not in ("original", "recolour")):
         raise ValueError("court requires mode (original/recolour), primary, secondary and lines")
     for field in ("primary", "secondary", "lines"):
-        parse_hex(court[field])
+        if field == "lines" or court[field] != "alpha":
+            parse_hex(court[field])
     return value
 
 

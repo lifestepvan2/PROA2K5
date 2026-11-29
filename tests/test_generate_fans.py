@@ -15,10 +15,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import generate_fans as fans
 
 
+def test_mapping(left=78, top=134, width=16, height=28):
+    y, x = np.mgrid[:256, :512]
+    return np.column_stack(((x.ravel() - left) / width, (y.ravel() - top) / height))
+
+
 class GenerateFansTests(unittest.TestCase):
     def fixture(self, root):
         self.enterContext(patch.object(fans, "scorer", return_value=("Test Player", "6", 17.5)))
         self.enterContext(patch.object(fans, "team_info", return_value=("Test Team", "Testers")))
+        self.enterContext(patch.object(fans, "number_layouts",
+                                      return_value=({"home": 0, "away": 1},
+                                                    {0: test_mapping(), 1: test_mapping()})))
         workspace, output = root / "workspace", root / "review"
         source = workspace / "moved" / "cscrowd002_tshirt_tshirt__256x128__01234567.png"
         source.parent.mkdir(parents=True)
@@ -172,6 +180,21 @@ class GenerateFansTests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), b"manual review edits")
             self.assertEqual(alternate.read_bytes(), b"manual alternative edits")
             self.assertEqual(originals, {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()})
+
+    def test_generation_uses_independent_home_and_away_number_layouts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace, output, _, _, template, logos = self.fixture(Path(directory))
+            layouts = ({"home": 0, "away": 1},
+                       {0: test_mapping(), 1: test_mapping(left=20)})
+            with patch.object(fans, "proa_slots", return_value={29: 8}), \
+                    patch.object(fans, "number_layouts", return_value=layouts), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                result = fans.generate(29, workspace=workspace, output_root=output,
+                                       template_path=template, logo_dir=logos)
+            with Image.open(result.parent / "varsity__55555555.png") as home, \
+                    Image.open(result.parent / "_alt" / "varsity__55555555.png") as away:
+                self.assertTrue(np.any(np.all(np.asarray(home)[:, :, :3] == (240, 0, 240), axis=2)))
+                self.assertFalse(np.any(np.all(np.asarray(away)[:, :, :3] == (0, 240, 240), axis=2)))
 
     def test_low_crowd_uses_fixed_copies_preserves_faces_and_shades_selected_clothing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -453,6 +476,29 @@ class GenerateFansTests(unittest.TestCase):
 
 
 class FanVarsityAndSignTests(unittest.TestCase):
+    def test_layout_selection_uses_home_away_and_native_fallback(self):
+        palette = {"uniforms": {"home": {"number_variant": 3}, "away": {}}}
+        variants = {index: {**fans.jersey_numbers.IDENTITY} for index in range(9)}
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "original.iso"
+            source.touch()
+            with patch.object(fans.jersey_numbers, "load_variants", return_value=variants), \
+                    patch.object(fans, "read_archive", return_value={"verified": True}), \
+                    patch.object(fans.jersey_numbers, "team_ids", return_value={19: 5}), \
+                    patch.object(fans, "read_asset", return_value=(0, b"unidata")) as read, \
+                    patch.object(fans.jersey_numbers, "uniform_data", return_value=(0, b"", 7)), \
+                    patch.object(fans.number_templates, "number_coordinates", return_value={3: "h", 7: "a"}) as project:
+                selected, coords = fans.number_layouts(19, palette, source)
+                self.assertEqual(selected, {"home": 3, "away": 7})
+                self.assertEqual(coords, {3: "h", 7: "a"})
+                self.assertEqual([call.args[2] for call in read.call_args_list],
+                                 ["ua005.iff", "selua005.iff"])
+                self.assertEqual(project.call_args.args[2], {3, 7})
+                with patch.object(fans.jersey_numbers, "uniform_data",
+                                  side_effect=[(0, b"", 7), (0, b"", 2)]):
+                    with self.assertRaisesRegex(ValueError, "selectors disagree"):
+                        fans.number_layouts(19, palette, source)
+
     def test_scorer_uses_pooled_ppg_only_team_members_and_deterministic_ties(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -509,8 +555,9 @@ class FanVarsityAndSignTests(unittest.TestCase):
             accents = Image.new("L", fans.SIZE)
             ImageDraw.Draw(accents).rectangle((180, 0, 255, 10), fill=255)
             jersey = Image.new("RGBA", (512, 256), "green")
-            result = fans.render_varsity(source, jersey, template, accents, logo,
-                                          (15, 66, 129), (238, 238, 238), "33", (240, 0, 240))
+            numbered = fans.numbered_jersey(jersey, "33", (240, 0, 240), test_mapping())
+            result = fans.render_varsity(source, numbered, template, accents, logo,
+                                          (15, 66, 129), (238, 238, 238))
             self.assertEqual(result.getpixel((20, 50)), (15, 66, 129, 91))
             self.assertEqual(result.getpixel((200, 5)), (238, 238, 238, 91))
             self.assertEqual(result.getpixel((79, 45)), (0, 128, 0, 91))
@@ -524,6 +571,34 @@ class FanVarsityAndSignTests(unittest.TestCase):
             self.assertTrue(number.any())
             ys, xs = np.nonzero(number)
             self.assertTrue(np.all((xs >= 72) & (xs < 86) & (ys >= 59) & (ys < 75)))
+
+    def test_number_mapping_respects_variant_movement_size_and_jacket_occlusion(self):
+        source = Image.new("RGBA", fans.SIZE, "magenta")
+        jersey = Image.new("RGBA", (512, 256), "green")
+        template = Image.new("RGBA", fans.SIZE, (128, 128, 128, 255))
+        alpha = template.getchannel("A")
+        ImageDraw.Draw(alpha).rectangle((67, 22, 88, 98), fill=0)
+        template.putalpha(alpha)
+        accents = Image.new("L", fans.SIZE)
+        uv = test_mapping(left=70, top=125, width=32, height=40)
+        with tempfile.TemporaryDirectory() as directory:
+            logo = Path(directory) / "logo.png"
+            Image.new("RGBA", (20, 20), "red").save(logo)
+            def result(settings):
+                mapped = fans.jersey_numbers.transform(uv, settings)
+                numbered = fans.numbered_jersey(jersey, "88", (240, 0, 240), mapped)
+                fan = fans.render_varsity(source, numbered, template, accents, logo,
+                                          (15, 66, 129), (238, 238, 238))
+                return (np.asarray(numbered), np.asarray(fan))
+            base, visible = result(fans.jersey_numbers.IDENTITY)
+            moved, hidden = result({**fans.jersey_numbers.IDENTITY, "offset_u": 1.5})
+            smaller, _ = result({**fans.jersey_numbers.IDENTITY, "scale_x": .5, "scale_y": .5})
+            def ink(image):
+                return np.any(image[:, :, :3] != (0, 128, 0), axis=2)
+            self.assertTrue(np.any(np.all(visible[:, :, :3] == (240, 0, 240), axis=2)))
+            self.assertFalse(np.any(np.all(hidden[:, :, :3] == (240, 0, 240), axis=2)))
+            self.assertLess(np.nonzero(ink(moved))[1].mean(), np.nonzero(ink(base))[1].mean())
+            self.assertLess(ink(smaller).sum(), ink(base).sum())
 
     def test_sign_uses_logo_or_two_fitted_lines_with_maximum_contrast_and_original_alpha(self):
         with tempfile.TemporaryDirectory() as directory:

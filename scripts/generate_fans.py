@@ -9,6 +9,7 @@ Sweatshirts use primary fabric. Generic shirts retain their art, with team-logo
 caps alternating between primary and dark grey in alphabetical variant order.
 Varsity uses primary/secondary over home; _alt uses dark grey/primary over away.
 Its pooled-PPG leader's number uses each uniform's numbers.fill, without outlines.
+Number placement follows the configured native number variant and UV adjustments.
 Signs use primary with a logo, or _alt with contrasting text and team nickname.
 Low-resolution 3dcrowd variants use fixed pristine slot-020 references in every
 matching package. Cheerteam/bboy retain live skin/shoes; _low_res contains
@@ -25,12 +26,15 @@ import numpy as np
 import openpyxl
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
+import generate_number_templates as number_templates
+import jersey_numbers
 import player_database
 import team_palettes
 import texture_iso_workspace as native
 import uniform_iso_workspace as uniforms
 from lettering_colours import parse_hex
 from propagate_logos import LOGOS, LOGO_ID0, full_logo
+from player_texture_iso import read_archive, read_asset
 from texlib import proa_slots
 
 TEMPLATE = native.ROOT / "texture_templates" / "fan1_tmpl.png"
@@ -134,10 +138,49 @@ def render_sign(source: Image.Image, logo: Path, primary: tuple[int, int, int],
     return result
 
 
+def numbered_jersey(jersey: Image.Image, number: str, colour: tuple[int, int, int],
+                    coords: np.ndarray) -> Image.Image:
+    if jersey.width != 2 * jersey.height:
+        raise ValueError("Player jersey atlas must have a 2:1 aspect ratio")
+    if coords.shape != (512 * 256, 2):
+        raise ValueError("Number mapping must cover the 512x256 jersey atlas")
+    uv = coords.reshape(256, 512, 2)
+    visible = np.isfinite(uv).all(axis=2) & (uv >= 0).all(axis=2) & (uv <= 1).all(axis=2)
+    glyph = np.asarray(text_layer(number, (256, 256), colour))
+    overlay = np.zeros((256, 512, 4), dtype=np.uint8)
+    x = np.clip((uv[:, :, 0][visible] * 255).astype(int), 0, 255)
+    y = np.clip((uv[:, :, 1][visible] * 255).astype(int), 0, 255)
+    overlay[visible] = glyph[y, x]
+    result = jersey.convert("RGBA").resize((512, 256), Image.Resampling.LANCZOS)
+    result.alpha_composite(Image.fromarray(overlay))
+    return result
+
+
+def number_layouts(slot: int, palette: dict, source: Path = number_templates.SOURCE,
+                   config: Path = jersey_numbers.CONFIG) -> tuple[dict[str, int], dict[int, np.ndarray]]:
+    variants = jersey_numbers.load_variants(config)
+    selected = {}
+    with source.open("rb") as stream:
+        entries = read_archive(stream)
+        ids = jersey_numbers.team_ids()
+        for side, prefix in (("home", "h"), ("away", "a")):
+            controls = palette["uniforms"][side]
+            if "number_variant" in controls:
+                selected[side] = controls["number_variant"]
+            else:
+                asset = f"u{prefix}{ids[slot]:03}.iff"
+                pair = [jersey_numbers.uniform_data(read_asset(stream, entries, name)[1])[2]
+                        for name in (asset, "sel" + asset)]
+                if pair[0] != pair[1]:
+                    raise ValueError(f"{asset}: game and preview front-number selectors disagree")
+                selected[side] = pair[0]
+        coords = number_templates.number_coordinates(stream, variants, set(selected.values()), entries=entries)
+    return selected, coords
+
+
 def render_varsity(source: Image.Image, jersey: Image.Image, template: Image.Image,
                    accents: Image.Image, logo: Path, base: tuple[int, int, int],
-                   trim: tuple[int, int, int], number: str,
-                   number_fill: tuple[int, int, int]) -> Image.Image:
+                   trim: tuple[int, int, int]) -> Image.Image:
     if any(image.size != SIZE for image in (source, template, accents)):
         raise ValueError(f"Varsity atlas and templates must all be {SIZE}")
     if jersey.width != 2 * jersey.height:
@@ -153,7 +196,6 @@ def render_varsity(source: Image.Image, jersey: Image.Image, template: Image.Ima
                             (166 / 158, 0, 86 - 79 * 166 / 158,
                              0, scale_y, 76 - 26 * scale_y),
                             Image.Resampling.BICUBIC).convert("RGBA")
-    front.alpha_composite(text_layer(number, (14, 16), number_fill), (72, 59))
     body = Image.new("RGBA", SIZE)
     body.paste(front, (0, 0))
     opening = Image.new("L", SIZE)
@@ -402,6 +444,7 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
     logo = logo_dir / f"{LOGO_ID0 + slots[slot]}.png"
     sheet, nickname = team_info(slots[slot])
     player, number, ppg = scorer(sheet)
+    selected, coordinates = number_layouts(slot, palette)
     with Image.open(tshirt_path) as source, Image.open(template_path) as template:
         image = render(source, template, logo, primary)
     with Image.open(sweatshirt_path) as source, Image.open(sweatshirt_template_path) as template:
@@ -414,10 +457,12 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
     with Image.open(varsity_path) as source, Image.open(varsity_template_path) as template, \
             Image.open(varsity_accents_path) as accents, \
             Image.open(files[home["id"]]) as home_image, Image.open(files[away["id"]]) as away_image:
-        varsity_result = render_varsity(source, home_image, template, accents, logo,
-                                        primary, secondary, number, fills["home"])
-        varsity_alt = render_varsity(source, away_image, template, accents, logo,
-                                     DARK_GREY, primary, number, fills["away"])
+        home_numbered = numbered_jersey(home_image, number, fills["home"], coordinates[selected["home"]])
+        away_numbered = numbered_jersey(away_image, number, fills["away"], coordinates[selected["away"]])
+        varsity_result = render_varsity(source, home_numbered, template, accents, logo,
+                                        primary, secondary)
+        varsity_alt = render_varsity(source, away_numbered, template, accents, logo,
+                                     DARK_GREY, primary)
     with Image.open(sign_path) as source:
         sign_result = render_sign(source, logo, primary)
         sign_alt = render_sign(source, logo, primary, nickname)
@@ -460,6 +505,7 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
         print(f"Low-resolution copies: {directory / '_low_res' / destination.relative_to(workspace)} "
               f"-> {destination} (manual acceptance only)")
     print(f"Varsity number: {player}, #{number} ({ppg:g} pooled PPG; ties: lowest ProA ID).")
+    print(f"Varsity number variants: home {selected['home']}, away {selected['away']}.")
     print("Choose main OR _alt separately for jersey, varsity and sign; never copy both.")
     return directory / tshirt_path.name
 

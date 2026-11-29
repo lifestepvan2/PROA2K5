@@ -48,8 +48,8 @@ uniform variants are supported. Existing lettering edits were migrated unchanged
 }
 ```
 
-Every RGB value is six hexadecimal digits, optionally prefixed by `#`. No alpha
-authoring is exposed. Keep all actual variants (`home`, `away`, and `alt` where
+Every RGB value is six hexadecimal digits, optionally prefixed by `#`. The only
+alpha option is the court exception described below. Keep all actual variants (`home`, `away`, and `alt` where
 present); the abbreviated example shows only `home`.
 
 | Value | Effect |
@@ -66,6 +66,14 @@ present); the abbreviated example shows only `home`.
 | `court.primary` | Apron / outer court colour bands; some arenas link these to paint |
 | `court.secondary` | Plain zone paint and filled-circle/key masks |
 | `court.lines` | Common thin-line colour, plus Hornets' apron stripe |
+
+For **slot 018 (Koblenz)** only, `court.primary` and/or `court.secondary` may
+instead be `"alpha"` with `mode: "recolour"`. Primary replaces the apron material
+with the existing hardwood material; secondary makes the zone material fully
+transparent over the hardwood. The two settings are independent, and lines still
+require an RGB colour. Both changes were reviewed in game. This is not partial
+alpha, and other arena slots refuse `"alpha"` until their different layouts are
+verified; no automatic approximation or fallback is applied.
 
 Lettering modes: `palette` reads the existing `<variant>/*.palette.png` RGB
 swatches; `monochrome` uses `fill`; `outlined` uses all three colours. Names and
@@ -238,6 +246,15 @@ Numbers use a portable, resizable Pillow built-in font, made monochrome with
 `uniforms.home.numbers.fill` for main and `uniforms.away.numbers.fill` for `_alt`.
 No outlines, preview atlases or cached lettering colours are used. This requires
 Pillow 10.1+ with FreeType, as supplied by current Pillow wheels.
+
+Their approximate location and size follow each side's `number_variant` and the
+current shared `numbervariants.json` settings, projected from the pristine ISO's
+high-detail jersey UVs (not from the PNG guides, which can be stale). If a
+selector is absent, its paired native game/preview selector is used, as in the
+build. The generator requires the pristine Europe ISO at the normal build path.
+Numbers are applied before the jacket opening is cropped, so a side-positioned
+number may be partly or completely hidden. Font and detailed placement are an
+approximation; review the resulting texture in game.
 
 The reusable [`fan_varsity_tmpl.png`](../../texture_templates/fan_varsity_tmpl.png)
 and [`fan_varsity_accents.png`](../../texture_templates/fan_varsity_accents.png)

@@ -85,7 +85,8 @@ class NumberTests(unittest.TestCase):
         controls = {Path("020") / "colours.json": config()}
         controls[next(iter(controls))]["uniforms"]["home"]["number_variant"] = 6
         collector = []
-        with patch.object(numbers, "read_archive", return_value={}), \
+        with patch.object(numbers, "load_variants", return_value={i: variant() for i in range(9)}), \
+                patch.object(numbers, "read_archive", return_value={}), \
                 patch.object(numbers, "team_ids", return_value={20: 20}), \
                 patch.object(numbers, "read_asset", side_effect=[(100, unidata()), (300, unidata())]):
             patches, report = numbers.prepare(io.BytesIO(), controls, texture_edits=collector)
@@ -101,11 +102,13 @@ class NumberTests(unittest.TestCase):
     def test_native_defaults_are_noop_and_paired_mismatch_is_not_silent(self):
         controls = {Path("020") / "colours.json": config()}
         controls[next(iter(controls))]["uniforms"]["home"]["number_variant"] = 2
-        with patch.object(numbers, "read_archive", return_value={}), \
+        with patch.object(numbers, "load_variants", return_value={i: variant() for i in range(9)}), \
+                patch.object(numbers, "read_archive", return_value={}), \
                 patch.object(numbers, "team_ids", return_value={20: 20}), \
                 patch.object(numbers, "read_asset", return_value=(100, unidata())):
             self.assertEqual(numbers.prepare(io.BytesIO(), controls)[0], [])
-        with patch.object(numbers, "read_archive", return_value={}), \
+        with patch.object(numbers, "load_variants", return_value={i: variant() for i in range(9)}), \
+                patch.object(numbers, "read_archive", return_value={}), \
                 patch.object(numbers, "team_ids", return_value={20: 20}), \
                 patch.object(numbers, "read_asset", side_effect=[(100, unidata()), (300, unidata(6))]):
             with self.assertRaisesRegex(ValueError, "disagree"):
@@ -162,6 +165,23 @@ class NumberTests(unittest.TestCase):
         indices, weights = previews.number_mapping(points, vertices, np.array([[0, 1, 2]]), max_gap=1)
         self.assertEqual(indices.tolist(), [0, -1])
         np.testing.assert_allclose(weights[0], [.5, .25, .25])
+
+    def test_projected_number_coordinates_apply_each_selected_variant_once(self):
+        vertices = np.array([[0, 0, 10], [1, 0, 10], [0, 1, 10]])
+        faces = [(0, 1, 2)]
+        uniform_uv = [(32768, 32768), (36864, 32768), (32768, 36864)]
+        number_uv = [(32768, 32768), (34816, 32768), (32768, 34816)]
+        streams = [("uniform", 0, b"uniform"), ("chest_number", 0, b"number")]
+        surfaces = {"uniform": (vertices, uniform_uv, faces), "number": (vertices, number_uv, faces)}
+        variants = {0: variant(offset_u=.2, offset_v=-.1, scale_x=2, scale_y=.5)}
+        with patch.object(previews.numbers, "read_scene", return_value=(0, b"", b"", 0, 0)), \
+                patch.object(previews.numbers, "scene_streams", return_value=streams), \
+                patch.object(previews.numbers, "change_uv"), \
+                patch.object(previews, "textured_surface",
+                             side_effect=lambda data: surfaces[data.decode()]), \
+                patch.object(previews, "jersey_positions", return_value=np.array([[.25, .25, 10.]])):
+            coords = previews.number_coordinates(io.BytesIO(), variants, {0}, entries={})
+        np.testing.assert_allclose(coords[0], numbers.transform(np.array([[.25, .25]]), variants[0]))
 
     def test_failed_regeneration_does_not_truncate_existing_overlay(self):
         with tempfile.TemporaryDirectory() as directory:

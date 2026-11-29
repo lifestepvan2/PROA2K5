@@ -77,9 +77,10 @@ def render(uv: np.ndarray, settings: numbers.Variant) -> Image.Image:
     return Image.fromarray(rgba.reshape(SIZE[1], SIZE[0], 4))
 
 
-def templates(stream: BinaryIO, variants: dict[int, numbers.Variant]) -> list[Image.Image]:
-    entries = read_archive(stream)
-    numbers.scene_edits(stream, entries, variants)
+def number_coordinates(stream: BinaryIO, variants: dict[int, numbers.Variant],
+                       selected: set[int], *, entries: dict | None = None) -> dict[int, np.ndarray]:
+    if entries is None:
+        entries = read_archive(stream)
     _, _, original, system, _ = numbers.read_scene(stream, entries, "frontend.iff", "hi_body", 0)
     streams = {name: data for name, _, data in numbers.scene_streams(original, system)}
     vertices, uv, faces = textured_surface(streams["uniform"])
@@ -92,16 +93,25 @@ def templates(stream: BinaryIO, variants: dict[int, numbers.Variant]) -> list[Im
     max_gap = float(np.linalg.norm(native_vertices[:, None] - front_vertices[None], axis=2).min(axis=1).max())
     indices, weights = number_mapping(positions, native_vertices, native_faces, max_gap)
     valid = indices >= 0
-    images = []
-    for index, name in enumerate(numbers.MATERIALS):
+    result = {}
+    for index in sorted(selected):
+        name = numbers.MATERIALS[index]
+        numbers.change_uv(streams[name], variants[index])
         vertices, uv, faces = textured_surface(streams[name])
         if not np.array_equal(vertices, native_vertices) or not np.array_equal(faces, native_faces):
             raise ValueError(f"{name}: high-detail number geometry differs")
         coords = np.full((len(positions), 2), np.nan)
         triangles = (np.array(uv) - 32768) / 2048
         coords[valid] = np.einsum("ni,nij->nj", weights[valid], triangles[native_faces[indices[valid]]])
-        images.append(render(coords, variants[index]))
-    return images
+        result[index] = numbers.transform(coords, variants[index])
+    return result
+
+
+def templates(stream: BinaryIO, variants: dict[int, numbers.Variant]) -> list[Image.Image]:
+    entries = read_archive(stream)
+    numbers.scene_edits(stream, entries, variants)
+    coords = number_coordinates(stream, variants, set(range(len(numbers.MATERIALS))), entries=entries)
+    return [render(coords[index], numbers.IDENTITY) for index in range(len(numbers.MATERIALS))]
 
 
 def initialise_teams(stream: BinaryIO, workspace: Path = PALETTES, slots: Path = SLOTS) -> int:
