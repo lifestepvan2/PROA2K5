@@ -9,6 +9,6 @@
     "5": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},
     "6": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},
     "7": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},
-    "8": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0}
+    "8": {"offset_u": 0.0, "offset_v": -0.2, "scale_x": 0.8, "scale_y": 1.0}
   }
 }

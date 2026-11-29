@@ -11,13 +11,13 @@
   "uniforms": {
     "away": {
       "names": {
-        "mode": "palette",
+        "mode": "outlined",
         "fill": "#111111",
         "outline1": "#EEEEEE",
         "outline2": "#EEEEEE"
       },
       "numbers": {
-        "mode": "palette",
+        "mode": "outlined",
         "fill": "#111111",
         "outline1": "#EEEEEE",
         "outline2": "#EEEEEE"
@@ -26,13 +26,13 @@
     },
     "home": {
       "names": {
-        "mode": "palette",
+        "mode": "outlined",
         "fill": "#111111",
         "outline1": "#cf0000",
         "outline2": "#EEEEEE"
       },
       "numbers": {
-        "mode": "palette",
+        "mode": "outlined",
         "fill": "#111111",
         "outline1": "#cf0000",
         "outline2": "#EEEEEE"

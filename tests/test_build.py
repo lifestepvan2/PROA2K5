@@ -24,7 +24,8 @@ class BuildTests(unittest.TestCase):
                 (workspace / name).touch()
             report = {"output": "built.iso", "build_id": {"value": "0123456789abcdef"}, "logos": {}}
             portraits = {"generated": 1, "placeholders": 0, "missing_headshots": [], "suppressed_portraits": []}
-            with patch.object(sys, "argv", ["build.py", "--season", "2027_2028"]), \
+            with patch.object(sys, "argv", ["build.py", "--season", "2027_2028", "--no-cache"]), \
+                    patch.object(build, "ROOT", root), \
                     patch.object(build, "SOURCE", source), \
                     patch.object(build.texture_iso_workspace, "DEFAULT_WS", workspace), \
                     patch.object(build, "run") as run, \
@@ -54,7 +55,8 @@ class BuildTests(unittest.TestCase):
             workspace.mkdir()
             for name in ("_iso_logos.json", "_iso_uniforms.json", "_iso_textures.json"):
                 (workspace / name).touch()
-            with patch.object(sys, "argv", ["build.py", "--keep-non-proa-ratings"]), \
+            with patch.object(sys, "argv", ["build.py", "--keep-non-proa-ratings", "--no-cache"]), \
+                    patch.object(build, "ROOT", root), \
                     patch.object(build, "SOURCE", source), \
                     patch.object(build.texture_iso_workspace, "DEFAULT_WS", workspace), \
                     patch.object(build, "run") as run, \
@@ -68,6 +70,44 @@ class BuildTests(unittest.TestCase):
             calls = [call for call in run.call_args_list if call.args[0] == "build_roster.py"]
             self.assertEqual(len(calls), 2)
             self.assertTrue(all("--suppress-non-proa" not in call.args for call in calls))
+
+    def test_warm_build_reuses_preparation_but_always_publishes_and_rematch_forces_roster(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "clean.iso"
+            source.touch()
+            workspace = root / "native"
+            workspace.mkdir()
+            for name in ("_iso_logos.json", "_iso_uniforms.json", "_iso_textures.json"):
+                (workspace / name).touch()
+            portraits = {"generated": 1, "placeholders": 0, "missing_headshots": [],
+                         "suppressed_portraits": [], "master_ids": ["p1"]}
+            inputs = {"fixed": {"source": "clean"}, "generated": {"workbook": "w", "headshots": {}, "models": {}}}
+            with patch.object(sys, "argv", ["build.py"]), patch.object(build, "ROOT", root), \
+                    patch.object(build, "SOURCE", source), \
+                    patch.object(build.texture_iso_workspace, "DEFAULT_WS", workspace), \
+                    patch.object(build.BuildCache, "roster_inputs", return_value=inputs), \
+                    patch.object(build.BuildCache, "roster_artifacts", return_value={"roster": "verified"}), \
+                    patch.object(build.BuildCache, "visual_inputs", return_value={"fixed": {"visuals": "same"}}), \
+                    patch.object(build.BuildCache, "visual_artifacts", return_value={"masters": "verified"}), \
+                    patch.object(build, "run") as run, \
+                    patch.object(build.skin_tones, "populate_workspace",
+                                 return_value={"masters": 1, "players": 1, "master_ids": ["s1"]}) as skins, \
+                    patch.object(build.portrait_iso, "populate", return_value=portraits) as photos, \
+                    patch.object(build.season_iso, "build_named",
+                                 return_value={"output": "built.iso", "build_id": {"value": "0"}}) as publish, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                build.main()
+                build.main()
+                self.assertEqual(run.call_count, 6)
+                self.assertEqual(skins.call_count, 1)
+                self.assertEqual(photos.call_count, 1)
+                self.assertEqual(publish.call_count, 2)
+                with patch.object(sys, "argv", ["build.py", "--rematch-faces"]):
+                    build.main()
+                self.assertEqual(run.call_count, 12)
+                self.assertEqual(publish.call_count, 3)
+                self.assertIn("--rematch", run.call_args_list[-2].args)
 
     def test_non_proa_reset_protects_allocated_records_hidden_bytes_and_templates(self):
         data = bytearray([123]) * (PLAYER_BASE + PLAYER_STORAGE_COUNT * PLAYER_STRIDE)

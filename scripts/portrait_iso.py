@@ -117,4 +117,4 @@ def populate(roster: Path, workspace: Path, player_map: Path = PLAYER_MAP,
         staged.append((path, workspace_images.image_bytes(path, image)))
     for path, content in staged:
         workspace_images.replace(path, content)
-    return report
+    return {**report, "master_ids": sorted(images)}

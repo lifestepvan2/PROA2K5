@@ -409,7 +409,8 @@ def populate_workspace(stream, workspace, plan_path=PLAN):
                     image.putalpha(display(images[0]).getchannel("A"))
                     selected[row["id"]] = image
     update_generated_masters(workspace, sources, selected)
-    return {"masters": len(selected), "players": len(reports) // 2 + len(reserve)}
+    return {"masters": len(selected), "players": len(reports) // 2 + len(reserve),
+            "master_ids": sorted(selected)}
 
 
 def update_generated_masters(workspace, sources, images):

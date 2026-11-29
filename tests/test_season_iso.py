@@ -335,7 +335,8 @@ class SeasonCompositionTests(unittest.TestCase):
         manifest = {"sources": [{"id": "12345678"}, {"id": "abcdef01"}]}
         with patch.object(portrait_iso, "prepare", return_value=(images, report)), \
                 patch.object(portrait_iso.remaining_texture_workspace, "load_manifest", return_value=manifest):
-            self.assertEqual(portrait_iso.populate(self.roster, self.workspace), report)
+            self.assertEqual(portrait_iso.populate(self.roster, self.workspace),
+                             {**report, "master_ids": sorted(images)})
         with Image.open(portrait) as saved:
             self.assertEqual(saved.getpixel((0, 0)), (0, 0, 255, 255))
         self.assertEqual(untouched.read_bytes(), old)

@@ -31,6 +31,43 @@ The flag disables the reset in both provisional and final roster passes.
 Standalone `scripts/build_roster.py` preserves inherited ratings by default;
 add `--suppress-non-proa` to request the same reset there.
 
+### Faster repeat builds
+
+`build.py` automatically caches roster/face preparation and generated portrait
+and skin masters. The first run prepares everything and records provenance;
+later unchanged builds print `Reusing ... preparation` and skip those stages.
+Manual jersey edits, visual palette changes and number-placement settings do
+not invalidate roster preparation. Team `colorui1`/`colorui2` changes do, because
+those colours are stored in the roster.
+
+Reuse requires matching input content and output hashes, not matching file
+timestamps. Workbook fingerprints include values, formulas and their cached
+results, but ignore cosmetic formatting. Changed roster inputs, overrides,
+headshots, face mappings, skin plans, relevant Python code or dependency
+versions refresh affected stages. Missing or modified generated outputs also
+refresh them. Generated portraits and skin masters retain their existing
+regeneration/backup rules; this does not make manual edits to those controlled
+masters permanent. Manual jerseys remain untouched.
+
+To force all preparation, without disabling native texture encoding caches:
+
+```powershell
+python build.py --no-cache
+```
+
+`--rematch-faces` forces roster/face preparation and recomputes automatic
+matches; dependent stages refresh when their inputs or outputs change.
+
+Cache metadata lives in Git-ignored `cache\build\preparation.json` and is
+disposable. Invalid metadata is reported and rebuilt. Concurrent builds are
+refused while shared preparation artifacts are in use, including publication
+and optional card export; a failed cached refresh cannot reuse its old entry.
+
+**ISO assembly is never skipped:** every build still applies current native
+textures and settings, validates the pristine source and output, and publishes
+a new ISO with a new build ID. Preparation reuse accelerates texture-only
+iteration, not the unavoidable ISO copy/hash work.
+
 ### Stats-driven rating balance
 
 The stats model now balances **actual player attributes**, rather than changing

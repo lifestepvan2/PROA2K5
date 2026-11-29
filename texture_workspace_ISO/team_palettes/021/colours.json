@@ -17,12 +17,12 @@
         "outline2": "#F9F9F9"
       },
       "numbers": {
-        "mode": "monochrome",
-        "fill": "#eaeaea",
+        "mode": "outlined",
+        "fill": "#202020",
         "outline1": "#B5A9AB",
-        "outline2": "#B9BEBD"
+        "outline2": "#B5A9AB"
       },
-      "number_variant": 6
+      "number_variant": 8
     },
     "home": {
       "names": {
@@ -37,7 +37,7 @@
         "outline1": "#aa0000",
         "outline2": "#aa0000"
       },
-      "number_variant": 6
+      "number_variant": 8
     }
   },
   "court": {
