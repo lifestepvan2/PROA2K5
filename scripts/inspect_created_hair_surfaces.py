@@ -10,10 +10,12 @@ from inspect_created_hair import scene_points, vif_commands
 from player_texture_iso import read_archive, read_asset
 
 
-def vertex_surface(stream: bytes) -> tuple[list[tuple[int, int, int]], list[tuple[int, int, int]]]:
+def textured_surface(stream: bytes) -> tuple[
+        list[tuple[int, int, int]], list[tuple[int, int]], list[tuple[int, int, int]]]:
     memory = {}
     group = None
     vertices = []
+    uvs = []
     faces = []
     for op, count, immediate, payload in vif_commands(stream):
         if op == 0x6d and immediate in (0x4127, 0x41dd):
@@ -35,6 +37,7 @@ def vertex_surface(stream: bytes) -> tuple[list[tuple[int, int, int]], list[tupl
             if group["uv_count"] is not None:
                 raise ValueError("Duplicate surface UVs")
             group["uv_count"] = count
+            group["uvs"] = list(struct.iter_unpack("<2H", payload))
         elif group is not None and op == 0x6d:
             if (group["normal_count"] != count or group["uv_count"] != count
                     or group["positions"] is not None):
@@ -44,8 +47,8 @@ def vertex_surface(stream: bytes) -> tuple[list[tuple[int, int, int]], list[tupl
             header, refs = group["header"], group["references"]
             if group["positions"] is None:
                 raise ValueError("Surface batch has no positions")
-            for x, y, z, address in group["positions"]:
-                memory[address] = (x, y, z)
+            for (x, y, z, address), uv in zip(group["positions"], group["uvs"]):
+                memory[address] = ((x, y, z), uv)
             copies = header[1] + header[2]
             if len(refs) != 4 * (copies + header[3]):
                 raise ValueError("Invalid surface batch metadata length")
@@ -62,7 +65,8 @@ def vertex_surface(stream: bytes) -> tuple[list[tuple[int, int, int]], list[tupl
             except KeyError as exc:
                 raise ValueError(f"Surface references missing VU vertex {exc.args[0]:#x}") from exc
             base = len(vertices)
-            vertices.extend(packet)
+            vertices.extend(position for position, _ in packet)
+            uvs.extend(uv for _, uv in packet)
             for i in range(2, size):
                 address = start + i * 3
                 if address in marks or address - 3 in marks:
@@ -72,6 +76,11 @@ def vertex_surface(stream: bytes) -> tuple[list[tuple[int, int, int]], list[tupl
             group = None
     if group is not None or not vertices:
         raise ValueError("Unfinished or empty surface stream")
+    return vertices, uvs, faces
+
+
+def vertex_surface(stream: bytes) -> tuple[list[tuple[int, int, int]], list[tuple[int, int, int]]]:
+    vertices, _, faces = textured_surface(stream)
     return vertices, faces
 
 

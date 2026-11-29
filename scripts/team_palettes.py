@@ -34,9 +34,13 @@ def validate(value: object) -> dict:
     for variant, controls in value["uniforms"].items():
         if variant not in ("home", "away", "alt"):
             raise ValueError(f"Unknown uniform variant {variant!r}")
-        validate_controls({"schema": 1, **controls} if isinstance(controls, dict) else controls)
-        if set(controls) != {"numbers", "names"}:
-            raise ValueError(f"{variant}: expected numbers and names")
+        if not isinstance(controls, dict) or set(controls) - {"numbers", "names", "number_variant"}:
+            raise ValueError(f"{variant}: expected numbers, names and optional number_variant")
+        validate_controls({"schema": 1, **{key: value for key, value in controls.items()
+                                         if key != "number_variant"}})
+        if "number_variant" in controls and (variant == "alt"
+                or type(controls["number_variant"]) is not int or controls["number_variant"] not in range(9)):
+            raise ValueError(f"{variant}: number_variant must select home/away layout 0..8")
     court = value["court"]
     if (not isinstance(court, dict) or set(court) != {"mode", "primary", "secondary", "lines"}
             or court["mode"] not in ("original", "recolour")):

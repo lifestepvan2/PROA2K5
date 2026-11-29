@@ -172,10 +172,14 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_reset_restores_only_selected_colour_controls(self):
         selected = self.set_colours()
+        config = json.loads(selected.read_text())
+        config["uniforms"]["home"]["number_variant"] = 6
+        ws.save_controls(selected, config)
         other = self.set_colours(slot=21)
         before = other.read_bytes()
         ws.reset(self.source, self.workspace, self.slots, [20])
         self.assertEqual(json.loads(selected.read_text())["uniforms"]["home"]["numbers"]["mode"], "palette")
+        self.assertEqual(json.loads(selected.read_text())["uniforms"]["home"]["number_variant"], 6)
         self.assertEqual(other.read_bytes(), before)
 
     def test_invalid_colour_controls_fail_before_iso_publication(self):

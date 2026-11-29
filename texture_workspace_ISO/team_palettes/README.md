@@ -24,6 +24,7 @@ uniform variants are supported. Existing lettering edits were migrated unchanged
   },
   "uniforms": {
     "home": {
+      "number_variant": 6,
       "names": {
         "mode": "monochrome",
         "fill": "#FFFFFF",
@@ -60,6 +61,7 @@ present); the abbreviated example shows only `home`.
 | `team.colorui1`, `team.colorui2` | Two roster/UI RGB triplets; independent of cloth and lettering |
 | `uniforms.<variant>.names.fill` | Jersey name-letter fill |
 | `uniforms.<variant>.numbers.fill` | Jersey-number fill, shared by gameplay and team-select preview |
+| `uniforms.home.number_variant`, `uniforms.away.number_variant` | Optional integer 0..8 selecting a shared front-number location/size profile; missing means preserve the native selector |
 | `outline1`, `outline2` | Source-relative first/second outline blend colours in `outlined` mode |
 | `court.primary` | Apron / outer court colour bands; some arenas link these to paint |
 | `court.secondary` | Plain zone paint and filled-circle/key masks |
@@ -98,6 +100,58 @@ Every build still verifies its exact requested profile and refuses overflow
 without publishing an ISO; no controls are silently ignored or downgraded.
 
 ## Commands (repository root)
+
+### Front-number placement guides
+
+Edit [numbervariants.json](../../texture_templates/numbers/numbervariants.json)
+for the nine shared layouts, then regenerate transparent 512x256 overlays:
+
+```powershell
+python scripts\generate_number_templates.py
+```
+
+The generated `variant_0.png` through `variant_8.png` in
+[`texture_templates/numbers`](../../texture_templates/numbers/) are ready to
+overlay on a 512x256 player uniform atlas. They show a translucent two-digit
+footprint and illustrative **88**, using native high-detail jersey/number UV
+geometry, not a flat guessed rectangle. They are area guides, not font-accurate
+renders: actual strokes/outline widths vary with the team's number atlas and
+one/two-digit metrics. Regeneration replaces only these nine generated files,
+never live uniform artwork.
+Extreme moves/enlargements can crop against the existing number panel; no mesh
+geometry is expanded. An empty guide produces an explicit warning.
+
+Each profile has `offset_u`, `offset_v`, `scale_x`, `scale_y`. Offsets are in
+**native number-texture UV units**, not uniform-atlas pixels: positive U moves
+the number towards viewer-left; positive V moves it upwards. Scale 1 preserves
+native size, 1.5 enlarges that dimension by 50%, and 0.65 shrinks it to 65%.
+Offsets precede scaling so the chosen centre does not move when changing size:
+`UV' = 0.5 + (UV - 0.5 + offset) / scale`.
+Only finite offsets and positive scales are accepted; native UV overflow is an
+explicit preflight error.
+
+All 18 assigned ProA teams have explicit home/away selectors initialized from
+their original uniforms. To add missing selectors in a newly exported workspace:
+
+```powershell
+python scripts\generate_number_templates.py --init-teams
+```
+
+Existing selections and all colour controls are preserved. Select the desired
+guide's index separately in each side's `number_variant`, then run `python build.py`
+as usual. **Changing a profile affects every uniform using that index**, including
+unassigned NBA teams; there are nine global slots, not private per-team layouts.
+Alternate uniforms inherit their opposite-side default donor's selector along
+with its artwork and lettering. Do not add `number_variant` to `alt`.
+
+The build explicitly transforms high- and low-detail gameplay UVs in both body
+packages and the dedicated jersey-preview scene; the engine does not derive low
+LOD UVs. Geometry, back numbers, names, digit atlases/metrics and colour palettes
+are unchanged by placement. Number/colour/manual texture edits compose before
+compression and alternate inheritance, so the existing `palette`, `monochrome`
+and `outlined` workflows remain independent. Cold boot rebuilt ISOs without an
+old savestate.
+Resetting lettering colours preserves the home/away variant selections.
 
 ### Optional fan-texture review copies
 

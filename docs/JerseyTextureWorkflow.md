@@ -239,6 +239,130 @@ Once a slot/variant is configured, adding or changing players uses the same shar
 alphabet/digit sources automatically. Palette editing is per team/uniform, not per
 player or season.
 
+## 6. Front-number placement: shared UV profiles
+
+### Established mechanism
+
+The pristine Clippers home variants provide a controlled comparison:
+`uh006` / `seluh006` (Current) and `r2h006` / `selr2h006` (Retro 2)
+select profile **2**, matching the small viewer-right number in the reference
+screenshots. `r1h006` / `selr1h006` (Retro 1) selects **6**, matching the large
+centred number. Each game/preview pair has identical 80-byte `UnAD` / `unidata`
+bodies. The front-number selector is the little-endian u32 at **body +0x38**,
+or **payload +0x08** after resolving the resource's data pointer.
+The preceding words differ for other uniform features; they are not coordinates.
+
+The Europe executable's gameplay selector at EE `0x18BC0C` uses the nine-entry
+jump table at `0x414750`, then unhides one named material. The material-name
+enumeration is at `0x413CB8`, with 24-byte records. The corresponding preview
+material update at `0x344298..0x344730` reads the same payload word.
+Authoring must restrict selectors to **0..8**:
+out-of-range values do not have consistent preview/gameplay behavior.
+
+| Selector | Gameplay material |
+|---|---|
+| 0 | `chest_number` |
+| 1 | `chest_number_sm` |
+| 2 | `breast_number` |
+| 3 | `rockets_number` |
+| 4 | `breast_number_02` |
+| 5 | `chest_number_02` |
+| 6 | `chest_number_03` |
+| 7 | `chest_number_04` |
+| 8 | `chest_number_05` |
+
+The **dedicated jersey-selection preview** is the compressed
+`teamselect_jerseys` SCNE in **`frontend_sync.iff`**, not `frontend.iff`'s
+player body. It contains both `a_` and `h_` number-material sets, with
+`chest_number_mat` naming the profile-0 material. Its number streams use float32
+UVs (VIF V2-32, opcode `0x64`) and float32 positions.
+Gameplay uses `hi_body` and `low_body`, present identically in both
+`frontend.iff` and `gamedataextra.iff`. Their number UVs are V2-16 (`0x65`);
+the normalised representation is `(stored - 32768) / 2048`.
+
+All nine **high-detail gameplay** front-number streams have identical vertex
+positions, normals and command structure; only their UV payloads differ.
+The preview and low-detail profiles have differing tessellation, so they must
+be inspected independently rather than treated as byte-identical copies.
+The visible number is mapped onto a torso panel: changing UV translation and
+scale changes which part of that panel samples the generated number texture.
+It is not a baked number in the jersey artwork, nor a per-uniform X/Y/size tuple.
+
+### Disposable ISO experiment and review
+
+`ESPN NBA 2K5 (Europe) - Jersey Number Placement Experiment.iso` is a separate
+**pristine-based** experiment, not a ProA conversion build:
+
+| Clippers home variant | Change | Expected fresh-boot observation |
+|---|---|---|
+| Current | Profile 2 UVs: U +0.35 only | Number moves towards viewer-left; size and vertical placement stay unchanged |
+| Retro 1 | Profile 6 UVs: `0.5 + (UV - 0.5) / 0.65` | Number becomes 65% of its original size, without deliberate translation |
+| Retro 2 | Selector 2 -> 0 in both uniform packages; no profile-0 UV edit | Same artwork/lettering uses the different built-in centre-oriented layout |
+
+The UV edits cover the dedicated preview scene and both gameplay LODs in both
+body packages. Only UV payload bytes are changed in decoded scenes; positions,
+normals, rear-number UVs, all embedded texture pixels/palettes, lettering atlases,
+metrics, roster and ELF remain intact. Five scene resources were recompressed
+with unchanged system/video sizes and verified native in-place decode. Archive
+entry sizes were updated through the common allocator; no asset sectors moved.
+All **3,723 unmodified archive assets** were compared byte-for-byte by SHA256
+after publication, alongside exact patched-scene and selector readbacks.
+
+Source SHA256:
+`4cdad2339dbe2828b440ca222f869f234b15c0321c8dcdeac016a30b10678fb7`.
+Experiment SHA256:
+`6e7c8c4f7508c807f6e530fca2199c238cd2bf1b5100a2fa324b31e61760d234`.
+The adjacent JSON manifest contains the changes, archive metadata and review
+catalogue. A preceding RAM-only batch restored every changed byte, but the user
+could not observe its effects; cached rendering was suggested, not established.
+The user subsequently confirmed the fresh-boot ISO experiment behaved exactly
+as expected. Continue cold-boot review when changing layouts, including preview,
+real gameplay, distant views and front/back numbers on more than one jersey number.
+
+### Consequences for per-team controls
+
+The production implementation is [jersey_numbers.py](../scripts/jersey_numbers.py).
+Each uniform's optional **`number_variant`** integer selects 0..8 by patching both
+game and preview `unidata`; missing means retain its native selector.
+All 18 ProA teams have explicit native-default home/away choices in their ISO
+workspace `colours.json`. Selectors are authored on default home/away uniforms:
+automatic alternates inherit their opposite-side donor's selector, artwork and
+lettering. An explicit selector on `alt` is rejected.
+
+The single [numbervariants.json](../texture_templates/numbers/numbervariants.json)
+defines the nine **global** profiles, each with `offset_u`, `offset_v`, `scale_x`
+and `scale_y`. Offsets use native number-texture UV units; positive U moves left,
+positive V moves up. Scales are visible-number multipliers about texture centre.
+The implemented transform is `UV' = 0.5 + (UV - 0.5 + offset) / scale`, preserving
+the chosen centre when adjusting size. Identity defaults leave every native UV
+byte unchanged. Invalid/non-finite values, nonpositive scales and packed UV
+overflow are errors, not clamped or silently substituted.
+
+[generate_number_templates.py](../scripts/generate_number_templates.py) reads the
+verified pristine ISO and produces nine transparent **512x256** `variant_<id>.png`
+area guides in [texture_templates/numbers](../texture_templates/numbers/).
+Native VU strip references carry both positions and UVs, including copied
+vertices; the high-detail number panel is projected onto the native uniform atlas.
+Depth separation rejects the far side of the torso despite overlapping X/Y.
+The translucent footprint plus illustrative **88** shows maximum two-digit area,
+not exact team-font strokes. The back atlas remains transparent. Neither the
+source ISO nor live artwork is modified. `--init-teams` adds only missing ProA
+home/away choices while retaining existing selections and all other controls.
+
+**LOD and palette integration:** the engine has separate low-detail profiles,
+so the build explicitly transforms both `hi_body` and `low_body` in both packages,
+and both `a_`/`h_` sets in `teamselect_jerseys`. Original tessellation and each
+profile's native mapping remain intact. The normal lettering preparation routes
+UVs and paired `UnAD` changes through the shared decoded-resource compositor
+alongside palettes/manual pixels, before compression and alternate inheritance.
+Placement does not alter digit/name atlases, metrics, palettes, rear-number UVs,
+vertices or normals. Existing number-colour modes need no change.
+
+Changing a shared profile also changes untouched NBA uniforms selecting it.
+This is now an explicit user-managed nine-variant library, not arbitrary private
+per-team coordinates. No runtime hook or new `unidata` storage is necessary.
+The trailing zero words remain untouched because runtime code reads them.
+
 ## File reference
 
 | File | Meaning |

@@ -19,7 +19,8 @@
         "fill": "#EEEEEE",
         "outline1": "#C2C8CA",
         "outline2": "#FFFFFF"
-      }
+      },
+      "number_variant": 6
     },
     "home": {
       "names": {
@@ -33,7 +34,8 @@
         "fill": "#000000",
         "outline1": "#000000",
         "outline2": "#F7F6F6"
-      }
+      },
+      "number_variant": 6
     }
   },
   "court": {

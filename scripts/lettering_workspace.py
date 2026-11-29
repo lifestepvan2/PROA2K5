@@ -31,6 +31,7 @@ from txtr_match import SWZ
 from vc_lz import decode, rebuild_tail
 import team_palettes
 import court_colours
+import jersey_numbers
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WS = team_palettes.DEFAULT_WS
@@ -252,7 +253,8 @@ def prepare(stream: BinaryIO, workspace: Path, slots: Path, stats_year: int | No
             raise ValueError(f"{backup}: original swatch backup changed")
         edited[relative] = read_palette(workspace_path(workspace, relative))
     controls = load_controls(workspace, colour_defaults(stream, expected["sources"]))
-    patches = []
+    patches, number_report = jersey_numbers.prepare(
+        stream, controls, texture_edits=texture_edits, repack_archive=repack_archive)
     changes = []
     colour_reports = []
     for row in expected["sources"]:
@@ -298,6 +300,7 @@ def prepare(stream: BinaryIO, workspace: Path, slots: Path, stats_year: int | No
         "workspace": str(workspace.resolve()), "assignments": expected["assignments"],
         "nba_slots": 30, "uniforms": len(originals) // 2, "sources": len(expected["sources"]),
         "colour_controls": colour_reports,
+        "number_variants": number_report,
         "changes": changes, "restore": "Boot the untouched pristine source ISO, or rebuild from it.",
     }
     court_patches, court_reports = court_colours.prepare(stream, workspace) if include_courts else ([], [])
@@ -345,6 +348,9 @@ def reset(source: Path, workspace: Path, slots: Path, selected_slots: list[int])
         for relative, config in colour_defaults(stream, expected["sources"]).items():
             if int(relative.parts[0]) in selected_slots:
                 current = team_palettes.load(workspace, int(relative.parts[0]))
+                for variant, settings in config["uniforms"].items():
+                    if "number_variant" in current["uniforms"][variant]:
+                        settings["number_variant"] = current["uniforms"][variant]["number_variant"]
                 current["uniforms"] = config["uniforms"]
                 save_controls(workspace_path(workspace, relative), current)
         for row in expected["sources"]:
