@@ -40,14 +40,14 @@
     },
     "home": {
       "names": {
-        "mode": "palette",
-        "fill": "#14214E",
+        "mode": "monochrome",
+        "fill": "#eeeeee",
         "outline1": "#C50040",
         "outline2": "#FFFFFF"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#14214E",
+        "mode": "monochrome",
+        "fill": "#eeeeee",
         "outline1": "#CB6285",
         "outline2": "#FDFBFC"
       },
@@ -56,8 +56,8 @@
   },
   "court": {
     "mode": "recolour",
-    "primary": "#alpha",
-    "secondary": "#alpha",
+    "primary": "alpha",
+    "secondary": "alpha",
     "lines": "#111111"
   }
 }

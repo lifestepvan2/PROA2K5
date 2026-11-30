@@ -11,7 +11,7 @@
   "uniforms": {
     "away": {
       "names": {
-        "mode": "outlined",
+        "mode": "monochrome",
         "fill": "#111111",
         "outline1": "#EEEEEE",
         "outline2": "#EEEEEE"
@@ -26,7 +26,7 @@
     },
     "home": {
       "names": {
-        "mode": "outlined",
+        "mode": "monochrome",
         "fill": "#111111",
         "outline1": "#cf0000",
         "outline2": "#EEEEEE"
