@@ -70,6 +70,29 @@ iteration, not the unavoidable ISO copy/hash work.
 
 ### Stats-driven rating balance
 
+The universal MPG quality bonus is replaced by a signed plus/minus adjustment:
+`clamp(round(32 * PM_per_game / max(MPG, 10)), -12, 12)` across the 19 visible
+attributes. PM totals are pooled with the existing recency weights, but each
+season with **fewer than 10 games** is excluded entirely from this adjustment.
+The denominator uses MPG from the same eligible seasons; discarded seasons
+cannot affect it. Seasons without published PM or with **exactly zero total PM**
+are also excluded, since historical pages commonly use zero for unavailable
+data. This intentionally excludes genuine zero-PM seasons too; nonzero seasons
+that cancel to zero after pooling remain eligible. With no
+eligible seasons the PM adjustment is neutral, not a restored MPG bonus.
+Other statistics still use their existing season weights and small-sample rules.
+Scoring bonuses, hidden-rating rules and final Overall balancing are unchanged.
+Removing the former always-positive MPG lift substantially lowers ratings:
+before excluding zero-PM seasons, an offline check of 274 cached players produced mean predicted Overall **69.39**
+and maximum **88.62**, before roster triage and permanent overrides. The existing
+final quality curve has not been recalibrated to offset that reduction.
+
+Existing cached HTML contains PM and is reparsed on regeneration; no forced
+online refresh is needed. Close Excel, then run
+`python scrape.py --season 2026_2027 --no-portraits` followed by `python build.py`.
+Missing cache entries may still be downloaded. Regeneration replaces generated
+workbook ratings and reapplies permanent overrides.
+
 The stats model now balances **actual player attributes**, rather than changing
 the fitted Overall predictor or the workbook's display formula. The existing
 position, scoring, shooting, physical and age rules still establish each
@@ -86,7 +109,7 @@ developmental baseline; their generated Overall stays around 70–75, even with
 small-sample shooting outliers. Above five MPG, the developmental ceiling
 relaxes gradually. Age uses the requested season's start year.
 
-The current 252-player workbook was refreshed offline from the enriched cache,
+Before the PM change, a 252-player workbook was refreshed offline from the enriched cache,
 without changing membership, identity, non-rating fields or permanent overrides:
 
 - Mean predicted Overall: **86.16 -> 80.79** (about -5.37).
@@ -94,6 +117,7 @@ without changing membership, identity, non-rating fields or permanent overrides:
 - Overall standard deviation: **5.79 -> 6.46** (about 11% wider).
 - All 19 under-22 players at <=5 MPG: rounded **70–75** after current overrides.
 
+Those historical figures are not a calibration of the new PM adjustment.
 These are fitted predictions, not a new in-game calibration or a hardware test.
 `scrape.py` automatically uses the revised model on future regeneration.
 Ordinary builds consume existing workbook values and **do not apply another

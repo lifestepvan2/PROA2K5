@@ -13,6 +13,7 @@ FULL_WEIGHT_AGE = 1     # the current and the previous season both count fully
 WEIGHT_STEP = 0.2       # lost per season further back: ages 2..5 -> 0.8, 0.6, 0.4, 0.2
 LOW_GAMES = 10          # a season with fewer games gets LOW_GAMES_FACTOR on top
 LOW_GAMES_FACTOR = 0.5
+MIN_PM_GAMES = 10
 
 COUNT_KEYS = ["g", "sec", "p2m", "p2a", "p3m", "p3a", "ftm", "fta", "pts", "ast", "oreb", "dreb", "reb", "blk", "stl", "tov"]
 
@@ -51,7 +52,14 @@ def _row_totals(header, cells, *, strict=False):
         "blk": first("BL")[0], "stl": first("ST")[0], "tov": first("TO")[0],
         "fls": int(first("F")[0]) if _nums(c.get("F", "")) else None,
         "gs": None,
+        "pm": None,
     }
+    pm = c.get("PM", "").strip()
+    if pm not in ("", "-", "--"):
+        match = re.fullmatch(r"([+-]?\d+)(?:\s+[+-]?\d+(?:[.,]\d+)?)?", pm)
+        if match is None:
+            raise ValueError(f"Invalid season PM: {pm!r}")
+        out["pm"] = int(match[1])
     return out
 
 
@@ -96,7 +104,7 @@ def parse_season_totals(html, *, proa_only=False):
     if not rows:
         return None
     out = {k: sum(r[k] for r in rows) for k in COUNT_KEYS}
-    for k in ("fls", "gs"):
+    for k in ("fls", "gs", "pm"):
         out[k] = sum(r[k] for r in rows) if all(r[k] is not None for r in rows) else None
     return out if out["g"] > 0 else None
 
@@ -124,11 +132,11 @@ def history_stats(totals):
     def count(key):
         value = totals.get(key)
         if value is None:
-            if key not in ("fls", "gs"):
+            if key not in ("fls", "gs", "pm"):
                 raise ValueError(f"Missing counting stat {key}")
             return None
         if (isinstance(value, bool) or not isinstance(value, (int, float))
-                or not math.isfinite(value) or value < 0 or int(value) != value):
+                or not math.isfinite(value) or (value < 0 and key != "pm") or int(value) != value):
             raise ValueError(f"Invalid counting stat {key}: {value!r}")
         return int(value)
 
@@ -136,6 +144,7 @@ def history_stats(totals):
         "GP": "g", "GS": "gs", "PTS": "pts", "OREB": "oreb", "DREB": "dreb",
         "REB": "reb", "AST": "ast", "STL": "stl", "BLK": "blk", "TO": "tov",
         "3PM": "p3m", "3PA": "p3a", "FTM": "ftm", "FTA": "fta", "FLS": "fls",
+        "PM": "pm",
     }.items()}
     counts["FGM"] = count("p2m") + count("p3m")
     counts["FGA"] = count("p2a") + count("p3a")
@@ -153,6 +162,7 @@ def history_stats(totals):
              for name, key in {
                  "PPG": "PTS", "ORPG": "OREB", "RPG": "REB", "APG": "AST",
                  "SPG": "STL", "BPG": "BLK", "TOPG": "TO", "MPG": "MIN", "FPG": "FLS",
+                 "PMPG": "PM",
              }.items()}
     rates.update({name: round(100 * counts[made] / counts[attempts], 3) if counts[attempts] else 0.0
                   for name, made, attempts in [
@@ -164,7 +174,7 @@ def history_stats(totals):
 def player_history(seasons):
     played = {year: totals for year, totals in sorted(seasons.items()) if totals}
     career = {key: sum(t[key] for t in played.values()) for key in COUNT_KEYS}
-    for key in ("fls", "gs"):
+    for key in ("fls", "gs", "pm"):
         career[key] = (sum(t[key] for t in played.values())
                        if played and all(t.get(key) is not None for t in played.values()) else None)
     return {
@@ -187,10 +197,12 @@ def pool_seasons(seasons, current_year):
     percentages as volume-weighted averages. The division normalises, so a player with fewer seasons available is not
     penalised. 'games' is the real number of games over all seasons used (the sample-size gate in the attribute model);
     'minutes_total_sec' is the weighted minutes per game times those games, so that PlayerContext.mpg is the weighted mpg.
+    PM and its matching MPG use only seasons with nonzero recorded PM and at least MIN_PM_GAMES games.
     """
     acc = {k: 0.0 for k in COUNT_KEYS}
     used, raw_games = [], 0
     fouls, foul_seconds = 0.0, 0.0
+    pm, pm_games, pm_seconds = 0.0, 0.0, 0.0
     for year, t in sorted(seasons.items(), reverse=True):
         if not t or t["g"] <= 0:
             continue
@@ -204,6 +216,10 @@ def pool_seasons(seasons, current_year):
         if t.get("fls") is not None and t["sec"] > 0:
             fouls += w * t["fls"]
             foul_seconds += w * t["sec"]
+        if t["g"] >= MIN_PM_GAMES and t.get("pm") not in (None, 0):
+            pm += w * t["pm"]
+            pm_games += w * t["g"]
+            pm_seconds += w * t["sec"]
     g = acc["g"]
 
     def per_game(k):
@@ -225,5 +241,7 @@ def pool_seasons(seasons, current_year):
         "fg3_pct": pct("p3m", "p3a"), "ft_pct": pct("ftm", "fta"),
         "fga_avg": round(fga / g, 6) if g else 0.0,
         "fouls_per_min": fouls * 60 / foul_seconds if foul_seconds else None,
+        "plus_minus_avg": pm / pm_games if pm_games else None,
+        "plus_minus_mpg": pm_seconds / 60 / pm_games if pm_games else None,
         "seasons_used": used,
     }

@@ -5,7 +5,7 @@
     "1": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},
     "2": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},
     "3": {"offset_u": 0.92, "offset_v": 0.2, "scale_x": 0.6, "scale_y": 0.6},
-    "4": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},
+    "4": {"offset_u": -0.22, "offset_v": 0.67, "scale_x": 0.55, "scale_y": 0.6},
     "5": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},
     "6": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},
     "7": {"offset_u": 0.0, "offset_v": 0.0, "scale_x": 1.0, "scale_y": 1.0},

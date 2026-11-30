@@ -337,7 +337,7 @@ def collect_player_seasons(pid: int, season: str, history: int, *, refresh: bool
     out = {year: parse_season_totals(current, proa_only=True)}
     if rating_seasons is not None:
         rating_seasons[year] = parse_season_totals(current)
-    # Reparse cached HTML so old parsed caches cannot hide newly collected fouls
+    # Reparse cached HTML so old parsed caches cannot hide newly collected stats
     # or silently include ProB games.
     parsed = {}
     for y in years:
@@ -765,7 +765,7 @@ def write_excel(
 
 
 STATS_JSON_PATH = PROJECT_ROOT / "data" / "proa_stats.json"
-STATS_FIELDS = ["games", "minutes_total_sec", "fga_avg", "fouls_per_min", "minutes_avg_str", "points_avg", "rebounds_avg", "rebounds_off_avg", "rebounds_def_avg",
+STATS_FIELDS = ["games", "minutes_total_sec", "fga_avg", "fouls_per_min", "plus_minus_avg", "plus_minus_mpg", "minutes_avg_str", "points_avg", "rebounds_avg", "rebounds_off_avg", "rebounds_def_avg",
                 "assists_avg", "steals_avg", "blocks_avg", "turnovers_avg", "fg_pct", "fg3_pct", "ft_pct"]
 
 

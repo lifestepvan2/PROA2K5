@@ -1,6 +1,6 @@
 # build_roster report
 
-- payload: 725056 bytes, CRC32 `56f4e8f5`
+- payload: 725056 bytes, CRC32 `a26d4bef`
 - teams: 18, players: 264
 - string pool: free before 4000 B, freed 15144 B, free after 4798 B (largest block 4000 B)
 - stats: 264 players, 124952/175184 B; season labels require ISO anchor 2026

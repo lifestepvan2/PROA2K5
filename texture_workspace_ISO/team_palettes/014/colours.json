@@ -2,11 +2,11 @@
   "schema": 1,
   "team": {
     "colorprimary": "#282730",
-    "colorsecondary": "#bec257",
+    "colorsecondary": "#cdd500 z",
     "colorjersey1": "#282730",
-    "colorjersey2": "#bec257",
+    "colorjersey2": "#cdd500",
     "colorui1": "#282730",
-    "colorui2": "#bec257"
+    "colorui2": "#cdd500"
   },
   "uniforms": {
     "away": {
@@ -22,18 +22,18 @@
         "outline1": "#F3F3F3",
         "outline2": "#3D7CB7"
       },
-      "number_variant": 6
+      "number_variant": 4
     },
     "home": {
       "names": {
         "mode": "monochrome",
-        "fill": "#111111",
+        "fill": "#303030",
         "outline1": "#85AFD7",
         "outline2": "#F7F7F8"
       },
       "numbers": {
         "mode": "monochrome",
-        "fill": "#111111",
+        "fill": "#303030",
         "outline1": "#956749",
         "outline2": "#E4E5E5"
       },

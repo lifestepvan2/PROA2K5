@@ -8,12 +8,15 @@ import scrape as scraper
 from season_stats import COUNT_KEYS, available_seasons, history_stats, parse_season_totals, player_history, pool_seasons
 
 
-def table(games=10, points=30, league="ProA", team=True, fouls=True):
+def table(games=10, points=30, league="ProA", team=True, fouls=True, pm=None):
     header = ["", *(["Team"] if team else []), "G", "Min", "2P-A-R", "3P-A-R",
               "FT-A-R", "P", "A", "R: O-D-T", *(["F"] if fouls else []), "BL", "ST", "TO"]
     row = ["HR", *(["ABC"] if team else []), str(games), "100:30 10:03", "10 - 20",
            "2 - 8", "4 - 5", str(points), "8", "3 - 9 - 12",
            *(["15 1.5"] if fouls else []), "2", "4", "7"]
+    if pm is not None:
+        header.append("PM")
+        row.append(pm)
     return (f"<h5>{league} - Example</h5><table><tr>" +
             "".join(f"<th>{c}</th>" for c in header) + "</tr><tr>" +
             "".join(f"<td>{c}</td>" for c in row) + "</tr></table>")
@@ -26,6 +29,51 @@ def selector(*years, selected=None):
 
 
 class SeasonStatsTests(unittest.TestCase):
+    def test_signed_plus_minus_totals_and_missing_data(self):
+        for cell, expected in (("-35 -3.2", -35), ("+25 +2.3", 25), ("0 0.0", 0)):
+            with self.subTest(cell=cell):
+                result = parse_season_totals(table(pm=cell), proa_only=True)
+                self.assertEqual(result["pm"], expected)
+                self.assertEqual(history_stats(result)["totals"]["PM"], expected)
+                self.assertEqual(player_history({2026: result})["career"]["totals"]["PM"], expected)
+        self.assertIsNone(parse_season_totals(table())["pm"])
+        with self.assertRaisesRegex(ValueError, "PM"):
+            parse_season_totals(table(pm="unavailable"))
+
+    def test_plus_minus_combined_and_team_summaries(self):
+        html = table(pm="-35 -3.5") + table(pm="+25 2.5")
+        self.assertEqual(parse_season_totals(html)["pm"], -10)
+        self.assertEqual(parse_season_totals(html + table(team=False, pm="7 0.35"))["pm"], 7)
+        self.assertIsNone(parse_season_totals(html + table())["pm"])
+
+    def test_plus_minus_pool_uses_only_seasons_with_ten_games_and_data(self):
+        def totals(games, pm, mpg):
+            result = parse_season_totals(table(games=games, pm=pm))
+            result["sec"] = games * mpg * 60
+            return result
+        seasons = {2026: totals(9, "900 100", 40), 2025: totals(10, "-30 -3", 20),
+                   2024: totals(20, "100 5", 30), 2023: totals(30, None, 5)}
+        result = pool_seasons(seasons, 2026)
+        self.assertAlmostEqual(result["plus_minus_avg"], (-30 + .8 * 100) / (10 + .8 * 20))
+        self.assertAlmostEqual(result["plus_minus_mpg"], (10 * 20 + .8 * 20 * 30) / (10 + .8 * 20))
+        self.assertEqual(result["games"], 69)
+        self.assertIsNone(pool_seasons({2026: seasons[2026]}, 2026)["plus_minus_avg"])
+        zero_pm = totals(30, "0 0", 40)
+        only_zero = pool_seasons({2026: zero_pm}, 2026)
+        self.assertIsNone(only_zero["plus_minus_avg"])
+        self.assertIsNone(only_zero["plus_minus_mpg"])
+        with_zero = pool_seasons({**seasons, 2022: zero_pm}, 2026)
+        self.assertEqual(with_zero["plus_minus_avg"], result["plus_minus_avg"])
+        self.assertEqual(with_zero["plus_minus_mpg"], result["plus_minus_mpg"])
+        self.assertEqual(with_zero["games"], result["games"] + 30)
+
+    def test_nonzero_seasons_can_cancel_to_zero_pooled_pm(self):
+        positive = parse_season_totals(table(pm="30 3"))
+        negative = parse_season_totals(table(pm="-30 -3"))
+        result = pool_seasons({2026: positive, 2025: negative}, 2026)
+        self.assertEqual(result["plus_minus_avg"], 0)
+        self.assertGreater(result["plus_minus_mpg"], 0)
+
     def test_fouls_seconds_and_unknown_starts(self):
         t = parse_season_totals(table(), proa_only=True)
         stats = history_stats(t)
@@ -90,7 +138,7 @@ class SeasonStatsTests(unittest.TestCase):
 
     def test_season_discovery_and_old_cache_reparse(self):
         pages = {
-            "player_1": selector(2026, 2020, selected=2026) + table(),
+            "player_1": selector(2026, 2020, selected=2026) + table(pm="-35 -3.5"),
             "player_1__2020_2021": selector(2026, 2020, selected=2020) + table(),
         }
         self.assertEqual(available_seasons(pages["player_1"]), [2026, 2020])
@@ -99,6 +147,7 @@ class SeasonStatsTests(unittest.TestCase):
             result = scraper.collect_player_seasons(1, "2026_2027", 0)
         self.assertEqual(set(result), {2020, 2026})
         self.assertEqual(result[2020]["fls"], 15)
+        self.assertEqual(result[2026]["pm"], -35)
 
     def test_wrong_season_response_is_rejected(self):
         html = selector(2026, 2020, selected=2026) + table()

@@ -15,7 +15,7 @@ and append it to PIPELINE — no other wiring is required.
 Steps
 -----
 1. apply_position_baseline     – Set all 19 attrs from positional archetype
-2. apply_impact_scaling        – Lift all attrs based on minutes & scoring load
+2. apply_impact_scaling        – Adjust all attrs by normalized plus/minus, plus scoring load
 3. apply_stat_modifiers        – Targeted deltas per individual stat (3P%, AST, REB …)
 4. apply_physical_modifiers    – Height and weight → athleticism / size adjustments
 5. apply_age_modifiers         – Career arc: raw youth vs IQ of veterans
@@ -116,6 +116,8 @@ class PlayerContext:
     rating_year:      int | None = None
     league_steals_avg: float = 0.0
     league_blocks_avg: float = 0.0
+    plus_minus_avg:   float | None = None  # pooled only from seasons with >=10 games
+    plus_minus_mpg:   float | None = None  # minutes from those same seasons
 
     # --- Derived (read-only properties) ---
 
@@ -252,18 +254,8 @@ def apply_position_baseline(ratings: Ratings, ctx: PlayerContext) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Step 2 – Impact scaling (minutes + scoring)
+# Step 2 – Impact scaling (plus/minus + scoring)
 # ---------------------------------------------------------------------------
-# A player with high minutes is a foundational piece of his team.
-# We apply a uniform "overall quality" lift based on MPG, plus a targeted
-# scoring bonus for high-point-output players.
-#
-# MPG reference for ProA (2nd Bundesliga):
-#   Elite starter  ~30+ min  → tier ~0.9  → +14 across the board
-#   Solid starter  ~22–28    → tier ~0.7  → +10
-#   Rotation       ~14–20    → tier ~0.5  → +7
-#   Bench          ~6–12     → tier ~0.3  → +4
-#
 # Point-scoring bonus: only applied to offensive attributes, so a dominant
 # scorer stands out offensively without becoming a superhuman defender.
 # Shares < 1: the old model boosted only part of the components of that attribute.
@@ -273,20 +265,19 @@ _SCORING_SHARES: dict[str, float] = {
     "Post Offense": 2 / 3, "Dunk": 1 / 2, "Offensive Awareness": 2 / 3,
 }
 
-_MPG_MAX = 32.0     # cap for normalisation – tune if ProA minutes climb higher
-
 def apply_impact_scaling(ratings: Ratings, ctx: PlayerContext) -> None:
     """
-    Step 2: Apply a global quality lift based on average minutes per game,
+    Step 2: Apply normalized plus/minus from eligible seasons (>=10 games),
     plus a targeted scoring bonus for high-usage offensive players.
     """
-    mpg_tier = min(ctx.mpg, _MPG_MAX) / _MPG_MAX  # 0.0 – 1.0
+    if ctx.plus_minus_avg is not None:
+        if (ctx.plus_minus_mpg is None or not math.isfinite(ctx.plus_minus_avg)
+                or not math.isfinite(ctx.plus_minus_mpg) or ctx.plus_minus_mpg < 0):
+            raise ValueError("Plus/minus requires finite PM and nonnegative matching MPG")
+        impact_bonus = max(-12, min(12, round(32 * ctx.plus_minus_avg / max(ctx.plus_minus_mpg, 10))))
+        _add_many(ratings, list(ALL_ATTRS), impact_bonus)
 
-    # Universal lift: up to +12 for elite 30-min starters
-    impact_bonus = round(mpg_tier * 12)
-    _add_many(ratings, list(ALL_ATTRS), impact_bonus)
-
-    # Scoring bonus layered on top of the universal lift
+    # Scoring bonus layered on top of the PM adjustment
     pts = ctx.points_avg
     if pts > 20:
         _add_shares(ratings, 6, _SCORING_SHARES)
@@ -661,6 +652,7 @@ def player_context(player: dict, *, year: int | None = None,
         height_m=player.get("height_m") or 1.90, weight_kg=player.get("weight_kg") or 85.0,
         **{key: player.get(key) or 0 for key in fields},
         fouls_per_min=player.get("fouls_per_min"), rating_year=year,
+        plus_minus_avg=player.get("plus_minus_avg"), plus_minus_mpg=player.get("plus_minus_mpg"),
         league_steals_avg=defense_averages[0], league_blocks_avg=defense_averages[1])
 
 
