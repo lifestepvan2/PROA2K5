@@ -30,6 +30,7 @@ Output default : proa_scraped.xlsx  in project root; data/proa_stats.json is wri
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import re
@@ -65,7 +66,7 @@ except ImportError:
 # Paths & project imports
 # ---------------------------------------------------------------------------
 from proa_attr_model import ALL_ATTRS, HIDDEN_ATTRS, build_ratings, league_defense_averages, player_context
-from season_stats import available_seasons, parse_season_totals, player_history, pool_seasons
+from season_stats import available_seasons, parse_season_totals, player_history, pool_seasons, team_relative_plus_minus
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -695,6 +696,7 @@ def write_excel(
         _, sheet_name = TEAM_MAP[team_id]
         sheet_name    = sheet_name[:31]  # Excel 31-char limit
 
+        relative_pm = team_relative_plus_minus(players, rating_year or datetime.date.today().year)
         kept, dropped = triage_roster(players, max_players)
         # Sort by pooled minutes per game (independent of how many seasons a player has); players without
         # any recorded games (new signings) fall to the bottom.
@@ -717,7 +719,8 @@ def write_excel(
 
             # Build a PlayerContext from the scraped data and run the
             # attribute pipeline to get pre-assigned ratings.
-            ctx = player_context(p, year=rating_year, defense_averages=defense_averages)
+            ctx = player_context(p, year=rating_year, defense_averages=defense_averages,
+                                 relative_plus_minus=relative_pm[proa_id])
             computed_ratings = build_ratings(ctx)
 
             first, last = sanitize_names(p.get("first_name"), p.get("last_name"))

@@ -55,11 +55,8 @@ Method: `docs/pcsx2_texture_mapping.md` (screenshot the Start Game screen per te
 - [x] Starter faces (90, 18 teams): superseded by `record_faces.csv` (`starter_faces.csv` is stale), `scripts/gen_replacements.py`
 - [x] Small team icons on Start Game (32x32 `-00001553`): `data/texture_map/team_icons.csv` keyed by NBA slot, all 30 slots mapped (scores 0.90-0.99)
 - [x] Bench faces (all 269 players): `data/texture_map/record_faces.csv` via live injection scan, record allocation in `build_roster.py`, spot-checked in-game (see `docs/pcsx2_texture_mapping.md`)
-- [ ] Verify shrunken donor teams (NBA slots 0-11) in-game, and low-score matches (records 70, 103, 231) - low prio
 - [~] in-game player faces (and body textures): **pid -> face/arm/neck link solved** (`data/texture_map/pid_textures.csv`; see `docs/pcsx2_texture_mapping.md` "In-game player models"). **Approach: cast each ProA player with the closest-looking existing NBA model** (pid swap works, verified): `face_match.py` -> editable `data/face_match/proa_pid_map.csv` (auto `pid` + manual `override_pid`) -> `build_roster.py` writes the pid. Done: matcher, map, build_roster integration (payload verified). Skin tones: unique pid per player plus a "light reserve" of recoloured faces/necks/arm (`skin_brighten.py`, `gen_skin_replacements.py`). Open: review the sheets/overrides, in-game test via card, side effects (stats, commentary), hair/neck tint if wanted
 - [x] Team logo variants on Team Select, courts, scoreboards, pre-game banner (`00002213` / `00001993` / `00001dd3`): 108 variants across all ProA slots, found by template matching (`scripts/build_logo_map.py` -> `data/texture_map/logo_variants.csv`, `scripts/gen_logo_replacements.py`). Verified in-game: Team Select and banner for BG/Falcons. Only variants that have been rendered/dumped exist; more dumps (e.g. playing a game per team) -> re-run both scripts
-- [ ] Logo atlases (256x256 `2213` collages, 512x512 `2653` grids of NBA logos, in-game jumbotron/court signs) are not handled automatically (need multi-ref masked matching + compositing); use the workspace
-- [ ] Cavaliers wordmark is split over two textures (`PARTIAL_REFS`); needs a composite reference. Logos inside arena signs (mode B matches) and team-name wordmarks are not handled automatically; use the workspace
 - [ ] manually add face portraits for players who lack it
 - [x] Manual replacement workspace (`scripts/texture_workspace.py`, folder `texture_workspace/`, gitignored): dumps grouped into named folders, edits synced back resized to the original resolution; pipeline-managed textures always win. Alpha convention verified in-game (see `docs/pcsx2_texture_mapping.md`)
 - [x] Uniform LODs: LODs and duplicate 512x256/256x256 files inherit from their MASTER; `texture_workspace.py sync` generates all copies and LODs from the master (see `docs/pcsx2_texture_mapping.md`)
@@ -72,11 +69,8 @@ Method: `docs/pcsx2_texture_mapping.md` (screenshot the Start Game screen per te
 
 
 ### Roster/data quality
-- [ ] Duplicate player: Lars Lagerpusch is on Falcons and Baskets in the source data (stale row?)
 - [x] Two teams named "Baskets" (Koblenz, Paderborn); consider disambiguating
 - [x] Review name shortening rules / overrides (`data/overrides.csv`); umlaut glyph support untested
-- [ ] Spare player records (482+) used for 15-man rosters: check conflicts with all-star teams
-- [ ] Nicknames are blanked; birthday display untested
 - [x] better replacement of non - UTF8 characters
 
 ### Automation / tooling
@@ -92,22 +86,20 @@ Method: `docs/pcsx2_texture_mapping.md` (screenshot the Start Game screen per te
 - [x] arena_props / uniform_parts / loading_video_tiles / courts_and_floors labelled with their NBA home team (live scan + visual labels, `data/texture_labels/`, `docs/pcsx2_texture_mapping.md`); cloth templates sorted into `uniforms/cloth_256x256`. Open: unseen leftovers, 6 unknown-team cloth textures
 - [x] accessories (headband, wristbands, arm bands/elbow braces, knee tape/braces): record bytes verified in game; canonical workbook columns with permanent settings in `data/overrides.csv` (see `docs/player_record_layout.md`). Open: fill settings from photos; test left elbow/knee brace presets and 0x79/0x7A
 - [x] update textures (jerseys, logos) and arena names of the new teams Essen, Heidelberg, Ulm. 
-- [ ] manual refinement pass over player attributes
+- [x] manual refinement pass over player attributes
 - [x] manual editing of Falcons home court (texture, via the workspace)
-- [ ] verify the arena names in `data/proa_teams.csv` (only the Falcons entry is confirmed; rest are best guesses, flag `verified`)
 - [x] re-do player face mapping
-- [ ] rollout and test
 - [x] enable iso-patching for roster file manipulations (keep manual workflow for quick editing)
 - [x] enable iso-patching for texture replacements (keep texture workspace workflow for quick editing)
 - [ ] figure out how to create a DVD that's executable on a real PS2 slim (PAL)
  
 ### Nice-to-have (last)
 
-- [ ] script for testing/previewing texture_workspace_ISO via PCXS2 texture replacements
 - [ ] script for replacing all instances in one texture_workspace/team_logos folder based on a provided base png
-- [ ] script for replacing logo loading screen with current 18 logos
+- [x] script for replacing logo loading screen with current 18 logos
 - [ ] create a pipeline to generate in game player face assets from our portrait database
-- [ ] defined colouring (and placement!) of jersey number textures also for alternates. Ideally switching to one colours.json per uniform folder, or by manually editing number/letter atlases
+- [ ] defined colouring (and placement!) of jersey number textures also for alternates, to enable "third jerseys"
+- [ ] scrape.py: caching the data in a more accessible intermediate format rather than plain html 
 
 ## out of scope:
 - sound replacements

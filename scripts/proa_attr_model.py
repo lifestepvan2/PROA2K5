@@ -16,6 +16,7 @@ Steps
 -----
 1. apply_position_baseline     – Set all 19 attrs from positional archetype
 2. apply_impact_scaling        – Adjust all attrs by normalized plus/minus, plus scoring load
+2b. apply_relative_impact_scaling – Current-season teammate-relative PM, weighted by position
 3. apply_stat_modifiers        – Targeted deltas per individual stat (3P%, AST, REB …)
 4. apply_physical_modifiers    – Height and weight → athleticism / size adjustments
 5. apply_age_modifiers         – Career arc: raw youth vs IQ of veterans
@@ -118,6 +119,7 @@ class PlayerContext:
     league_blocks_avg: float = 0.0
     plus_minus_avg:   float | None = None  # pooled only from seasons with >=10 games
     plus_minus_mpg:   float | None = None  # minutes from those same seasons
+    relative_plus_minus: float | None = None
 
     # --- Derived (read-only properties) ---
 
@@ -274,7 +276,7 @@ def apply_impact_scaling(ratings: Ratings, ctx: PlayerContext) -> None:
         if (ctx.plus_minus_mpg is None or not math.isfinite(ctx.plus_minus_avg)
                 or not math.isfinite(ctx.plus_minus_mpg) or ctx.plus_minus_mpg < 0):
             raise ValueError("Plus/minus requires finite PM and nonnegative matching MPG")
-        impact_bonus = max(-12, min(12, round(32 * ctx.plus_minus_avg / max(ctx.plus_minus_mpg, 10))))
+        impact_bonus = max(-3, min(10, round(32 * ctx.plus_minus_avg / max(ctx.plus_minus_mpg, 10))))
         _add_many(ratings, list(ALL_ATTRS), impact_bonus)
 
     # Scoring bonus layered on top of the PM adjustment
@@ -285,6 +287,31 @@ def apply_impact_scaling(ratings: Ratings, ctx: PlayerContext) -> None:
         _add_shares(ratings, 4, _SCORING_SHARES)
     elif pts > 10:
         _add_shares(ratings, 2, _SCORING_SHARES)
+
+
+def apply_relative_impact_scaling(ratings: Ratings, ctx: PlayerContext) -> None:
+    """Apply capped RPM, proportionally weighted by positive positional OVR coefficients."""
+    if ctx.relative_plus_minus is None:
+        return
+    if not math.isfinite(ctx.relative_plus_minus):
+        raise ValueError("Relative plus/minus requires a finite RPM")
+    if __package__:
+        from .overall_model import load_model
+    else:
+        from overall_model import load_model
+    model = load_model()
+    if model is None:
+        raise ValueError("Relative plus/minus requires the fitted Overall model")
+    position = ctx.position if ctx.position in _POSITION_BASELINES else "SG"
+    weights = model["positions"][position]["weights"]
+    maximum = max(weights)
+    if maximum <= 0 or not all(math.isfinite(w) for w in weights):
+        raise ValueError("Relative plus/minus requires finite OVR weights with a positive maximum")
+    bonus = max(-1, min(7, round(ctx.relative_plus_minus)))
+    _add_shares(ratings, bonus, {
+        attr: max(0, weight) / maximum
+        for attr, weight in zip(model["attributes"], weights)
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -622,6 +649,7 @@ def apply_positional_floors(ratings: Ratings, ctx: PlayerContext) -> None:
 PIPELINE: list[tuple[str, ModifierFn]] = [
     ("1_position_baseline",   apply_position_baseline),
     ("2_impact_scaling",      apply_impact_scaling),
+    ("2b_relative_impact_scaling", apply_relative_impact_scaling),
     ("3_stat_modifiers",      apply_stat_modifiers),
     ("4_physical_modifiers",  apply_physical_modifiers),
     ("5_age_modifiers",       apply_age_modifiers),
@@ -643,7 +671,8 @@ def league_defense_averages(players: list[dict]) -> tuple[float, float]:
 
 
 def player_context(player: dict, *, year: int | None = None,
-                   defense_averages: tuple[float, float] = (0.0, 0.0)) -> PlayerContext:
+                   defense_averages: tuple[float, float] = (0.0, 0.0),
+                   relative_plus_minus: float | None = None) -> PlayerContext:
     fields = ("games", "minutes_total_sec", "points_avg", "assists_avg", "rebounds_avg",
               "rebounds_off_avg", "rebounds_def_avg", "steals_avg", "blocks_avg",
               "turnovers_avg", "fg_pct", "fg3_pct", "ft_pct", "fga_avg")
@@ -653,6 +682,7 @@ def player_context(player: dict, *, year: int | None = None,
         **{key: player.get(key) or 0 for key in fields},
         fouls_per_min=player.get("fouls_per_min"), rating_year=year,
         plus_minus_avg=player.get("plus_minus_avg"), plus_minus_mpg=player.get("plus_minus_mpg"),
+        relative_plus_minus=relative_plus_minus,
         league_steals_avg=defense_averages[0], league_blocks_avg=defense_averages[1])
 
 

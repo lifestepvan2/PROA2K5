@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import scrape as scraper
-from season_stats import COUNT_KEYS, available_seasons, history_stats, parse_season_totals, player_history, pool_seasons
+from season_stats import COUNT_KEYS, available_seasons, history_stats, parse_season_totals, player_history, pool_seasons, team_relative_plus_minus
 
 
 def table(games=10, points=30, league="ProA", team=True, fouls=True, pm=None):
@@ -29,6 +29,20 @@ def selector(*years, selected=None):
 
 
 class SeasonStatsTests(unittest.TestCase):
+    def test_relative_pm_uses_current_season_and_unweighted_other_teammates(self):
+        players = []
+        for pid, games, pm in ((1, 10, 30), (2, 20, -20), (3, 10, 50),
+                               (4, 9, 900), (5, 20, 0), (6, 20, None)):
+            players.append({"proa_id": pid, "plus_minus_avg": 999,
+                            "history": {"seasons": {
+                                "2026_2027": {"totals": {"GP": games, "PM": pm}},
+                                "2025_2026": {"totals": {"GP": 30, "PM": 900}},
+                            }}})
+        result = team_relative_plus_minus(players, 2026)
+        self.assertEqual(result, {1: 1, 2: -5, 3: 4, 4: None, 5: None, 6: None})
+        self.assertEqual(team_relative_plus_minus(players[:1], 2026), {1: None})
+        self.assertEqual(team_relative_plus_minus(players, 2024), dict.fromkeys(range(1, 7)))
+
     def test_signed_plus_minus_totals_and_missing_data(self):
         for cell, expected in (("-35 -3.2", -35), ("+25 +2.3", 25), ("0 0.0", 0)):
             with self.subTest(cell=cell):

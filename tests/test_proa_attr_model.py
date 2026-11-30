@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from proa_attr_model import ALL_ATTRS, PIPELINE, PlayerContext, apply_impact_scaling, apply_quality_balance, build_ratings, hidden_ratings, league_defense_averages, player_context
+from proa_attr_model import ALL_ATTRS, PIPELINE, PlayerContext, apply_impact_scaling, apply_relative_impact_scaling, apply_quality_balance, build_ratings, hidden_ratings, league_defense_averages, player_context
 from rating_map_2k5 import HIDDEN_ATTR_OFFSETS, HIDDEN_BOUNDS, HIDDEN_TIERS
 from overall_data import player_extras
 from overall_model import predict_overall
@@ -106,9 +106,42 @@ class HiddenRatingsTests(unittest.TestCase):
 
 
 class ImpactScalingTests(unittest.TestCase):
+    def test_relative_pm_scales_by_positive_position_weights_and_caps(self):
+        model = {"attributes": ["Passing", "Block", "Durability", "Steal"],
+                 "positions": {"PG": {"weights": [2, 1, 0, -1]},
+                               "C": {"weights": [1, 2, 0, -1]}}}
+        with patch("overall_model.load_model", return_value=model):
+            for position in ("PG", "C"):
+                for rpm, largest, smaller in ((100, 7, 4), (3, 3, 2), (-100, -1, 0),
+                                              (0, 0, 0), (None, 0, 0)):
+                    with self.subTest(position=position, rpm=rpm):
+                        ctx = player_context({"position": position}, relative_plus_minus=rpm)
+                        ratings = dict.fromkeys(ALL_ATTRS, 70)
+                        apply_relative_impact_scaling(ratings, ctx)
+                        main, secondary = ("Passing", "Block") if position == "PG" else ("Block", "Passing")
+                        self.assertEqual(ratings[main], 70 + largest)
+                        self.assertEqual(ratings[secondary], 70 + smaller)
+                        self.assertTrue(all(ratings[a] == 70 for a in ALL_ATTRS if a not in (main, secondary)))
+
+    def test_relative_pm_build_increases_overall_and_keeps_fastbreak_consistent(self):
+        with patch("proa_attr_model.random.randint", return_value=0):
+            for position in ("PG", "C"):
+                ctx = PlayerContext(position=position, birth_year=1998, rating_year=2026)
+                base = build_ratings(ctx)
+                adjusted = build_ratings(replace(ctx, relative_plus_minus=7))
+                self.assertGreater(predict_overall(position, adjusted), predict_overall(position, base))
+                self.assertEqual(adjusted["Fastbreak"], max(50, min(99, adjusted["Speed"])))
+
+    def test_relative_pm_invalid_input_and_missing_model_fail(self):
+        with self.assertRaisesRegex(ValueError, "finite RPM"):
+            apply_relative_impact_scaling({}, PlayerContext(relative_plus_minus=float("nan")))
+        with patch("overall_model.load_model", return_value=None), \
+                self.assertRaisesRegex(ValueError, "fitted Overall model"):
+            apply_relative_impact_scaling({}, PlayerContext(relative_plus_minus=2))
+
     def test_signed_normalized_pm_floor_and_caps(self):
         for pm, mpg, expected in ((5, 20, 8), (-3, 30, -3), (2, 5, 6),
-                                  (100, 20, 12), (-100, 20, -12), (0, 20, 0),
+                                  (100, 20, 10), (-100, 20, -3), (0, 20, 0),
                                   (None, None, 0)):
             with self.subTest(pm=pm, mpg=mpg):
                 ctx = player_context({"plus_minus_avg": pm, "plus_minus_mpg": mpg})

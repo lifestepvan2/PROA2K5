@@ -190,6 +190,22 @@ def season_weight(age, games):
     return w * (LOW_GAMES_FACTOR if games < LOW_GAMES else 1.0)
 
 
+def team_relative_plus_minus(players, current_year):
+    """Current-season PM/game relative to the unweighted mean of eligible other teammates."""
+    averages = {}
+    for player in players:
+        totals = (player.get("history", {}).get("seasons", {})
+                  .get(f"{current_year}_{current_year + 1}", {}).get("totals", {}))
+        if totals.get("GP", 0) >= MIN_PM_GAMES and totals.get("PM") not in (None, 0):
+            averages[player["proa_id"]] = totals["PM"] / totals["GP"]
+    total, count = sum(averages.values()), len(averages)
+    return {
+        p["proa_id"]: (averages[p["proa_id"]] - (total - averages[p["proa_id"]]) / (count - 1)
+                       if p["proa_id"] in averages and count > 1 else None)
+        for p in players
+    }
+
+
 def pool_seasons(seasons, current_year):
     """seasons: {start_year: totals or None}. Returns the stat fields the scraper / PlayerContext expect.
 

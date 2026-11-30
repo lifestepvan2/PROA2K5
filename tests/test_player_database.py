@@ -305,6 +305,20 @@ class PlayerDatabaseTests(unittest.TestCase):
                          [*db.ALL_ATTRS, *db.HIDDEN_ATTRS])
         wb.close()
 
+    def test_spreadsheet_rpm_includes_teammates_dropped_by_triage(self):
+        players = [
+            {"proa_id": pid, "first_name": "Test", "last_name": str(pid),
+             "birth_year": born, "birth_month": 1, "birth_day": 1,
+             "history": {"seasons": {"2026_2027": {"totals": {"GP": 10, "PM": pm}}}}}
+            for pid, pm, born in ((1, 30, 1990), (2, -10, 1990), (3, 100, 2007))
+        ]
+        with patch.object(scraper, "build_ratings", wraps=scraper.build_ratings) as build, \
+                contextlib.redirect_stdout(io.StringIO()):
+            scraper.write_excel({435: players}, self.root / "rpm.xlsx", db.SHEET_COLUMNS,
+                                max_players=2, overrides={}, rating_year=2026)
+        self.assertEqual([call.args[0].relative_plus_minus for call in build.call_args_list],
+                         [-1.5, -7.5])
+
     def test_nat_is_parsed_next_to_pos_and_populates_college(self):
         html = """<table><tr><th>#</th><th>Vorname</th><th>Nachname</th><th>Geb</th>
         <th>m</th><th>kg</th><th>Pos</th><th>Nat</th></tr>

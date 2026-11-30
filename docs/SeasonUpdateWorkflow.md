@@ -71,7 +71,7 @@ iteration, not the unavoidable ISO copy/hash work.
 ### Stats-driven rating balance
 
 The universal MPG quality bonus is replaced by a signed plus/minus adjustment:
-`clamp(round(32 * PM_per_game / max(MPG, 10)), -12, 12)` across the 19 visible
+`clamp(round(32 * PM_per_game / max(MPG, 10)), -3, 10)` across the 19 visible
 attributes. PM totals are pooled with the existing recency weights, but each
 season with **fewer than 10 games** is excluded entirely from this adjustment.
 The denominator uses MPG from the same eligible seasons; discarded seasons
@@ -82,8 +82,24 @@ that cancel to zero after pooling remain eligible. With no
 eligible seasons the PM adjustment is neutral, not a restored MPG bonus.
 Other statistics still use their existing season weights and small-sample rules.
 Scoring bonuses, hidden-rating rules and final Overall balancing are unchanged.
+
+A second, current-season-only adjustment compares each eligible player's PM/game
+to the **unweighted mean PM/game of the other eligible current teammates**.
+Both player and teammates must have at least 10 games and nonzero season PM.
+The comparison uses all current roster members before the 17-player triage,
+without reconstructing transfer history. Missing player data or no eligible
+teammates makes this adjustment neutral.
+
+`RPM = player PM/game - mean(other teammates' PM/game)`. Round RPM and cap it
+at **-1 to +7**, then apply a position-specific share to each visible attribute:
+`round(capped_RPM * max(OVR_weight, 0) / highest_positive_OVR_weight)`.
+Weights come from the fitted Overall model for the player's position; zero
+and negative weights receive no adjustment. This runs after the original PM
+and scoring step, before the remaining stat rules and final quality balance.
+The original PM cap remains **-3 to +10**.
+
 Removing the former always-positive MPG lift substantially lowers ratings:
-before excluding zero-PM seasons, an offline check of 274 cached players produced mean predicted Overall **69.39**
+before excluding zero-PM seasons or adding RPM, an offline check of 274 cached players produced mean predicted Overall **69.39**
 and maximum **88.62**, before roster triage and permanent overrides. The existing
 final quality curve has not been recalibrated to offset that reduction.
 
