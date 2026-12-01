@@ -74,6 +74,24 @@ class FaceDeformationTests(unittest.TestCase):
                 points = deform.reconstruction_landmarks(path, path / "bfm.pkl")
             np.testing.assert_array_equal(points[44], [1, 2, 6])
 
+    def test_refuses_different_home_and_away_head_scenes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            iso = root / "source.iso"
+            iso.touch()
+            def read_asset(_stream, _entries, name):
+                return 0, name.encode("ascii")
+            def resources(asset):
+                scene = b"home" if b"h.iff" in asset else b"away"
+                return {(b"SCNE", "hihead"): (scene, len(scene), 0)}
+            with patch.object(deform, "reconstruction_landmarks", return_value=np.zeros((68, 3))), \
+                 patch.object(deform.preview, "read_archive", return_value={}), \
+                 patch.object(deform.preview, "read_asset", side_effect=read_asset), \
+                 patch.object(deform.preview, "resources", side_effect=resources):
+                with self.assertRaisesRegex(ValueError, "Home and away"):
+                    deform.run(iso, 754, root, root / "bfm", root / "output", None)
+            self.assertFalse((root / "output").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

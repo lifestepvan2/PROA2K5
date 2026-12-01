@@ -2,6 +2,7 @@
 import operator
 import struct
 
+from face_transform_metadata import slot_bindings
 from inspect_created_hair_surfaces import textured_surface_sources
 from preview_player_head import scene_streams
 from texture_catalogue import object_name
@@ -10,6 +11,7 @@ from vc_lz import decode, recompress, validate_inplace
 
 def replace_positions(stream: bytes, positions: list[tuple[int, int, int]]) -> bytes:
     original, uvs, triangles, sources = textured_surface_sources(stream)
+    bindings = slot_bindings(stream)
     if len(positions) != len(original):
         raise ValueError(f"Expected {len(original)} output positions, got {len(positions)}")
     by_source = {}
@@ -31,7 +33,8 @@ def replace_positions(stream: bytes, positions: list[tuple[int, int, int]]) -> b
     result = bytes(result)
     actual, actual_uvs, actual_triangles, actual_sources = textured_surface_sources(result)
     if (actual != [tuple(p) for p in positions] or actual_uvs != uvs
-            or actual_triangles != triangles or actual_sources != sources):
+            or actual_triangles != triangles or actual_sources != sources
+            or slot_bindings(result) != bindings):
         raise ValueError("Position-only mesh readback failed")
     return result
 

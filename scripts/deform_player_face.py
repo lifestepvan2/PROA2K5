@@ -143,28 +143,37 @@ def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path |
     model = reconstruction_landmarks(folder, bfm)
     with iso.open("rb") as stream:
         entries = preview.read_archive(stream, verify_hash=False)
-        name = preview.player_asset_name(pid, "h")
-        _, asset = preview.read_asset(stream, entries, name)
-        resources = preview.resources(asset)
+        assets = {side: preview.read_asset(stream, entries, preview.player_asset_name(pid, side))[1]
+                  for side in ("h", "a")}
+        resources = preview.resources(assets["h"])
         scene, system, _ = resources[b"SCNE", "hihead"]
+        away_scene, away_system, _ = preview.resources(assets["a"])[b"SCNE", "hihead"]
+        if scene != away_scene or system != away_system:
+            raise ValueError("Home and away high-head scenes differ; cannot share this deformation")
         part = next(p for p in preview.scene_parts(scene, system) if p["material"] == "face")
         atlas = preview.texture(resources[b"TXTR", "face"], None, "face")
     image, depth = fit.render_face(part, atlas)
     donor = landmark68(image)
     positions, detail = deform(part, depth, donor, model)
-    modified, patch = geometry.replace_asset_positions(asset, "hihead", positions)
-    if not patch["changed"]:
+    patches = {side: geometry.replace_asset_positions(asset, "hihead", positions)
+               for side, asset in assets.items()}
+    if not all(report["changed"] for _, report in patches.values()):
         raise ValueError("The estimated deformation did not change the donor mesh")
     output.mkdir(parents=True)
-    package_path = output / name
-    package_path.write_bytes(modified)
-    preview.export(iso, pid, "h", output / "preview", asset=package_path, face_override=face)
-    report = {"pid": pid, "asset": name, "reconstruction": str(folder.resolve()),
-              "input_asset_sha256": hashlib.sha256(asset).hexdigest(),
-              "output_asset_sha256": hashlib.sha256(modified).hexdigest(),
-              "deformation": detail, "native_patch": patch,
+    asset_reports = {}
+    for side, asset in assets.items():
+        name = preview.player_asset_name(pid, side)
+        modified, patch = patches[side]
+        (output / name).write_bytes(modified)
+        asset_reports[name] = {"input_sha256": hashlib.sha256(asset).hexdigest(),
+                               "output_sha256": hashlib.sha256(modified).hexdigest(),
+                               "native_patch": patch}
+    home_path = output / preview.player_asset_name(pid, "h")
+    preview.export(iso, pid, "h", output / "preview", asset=home_path, face_override=face)
+    report = {"pid": pid, "assets": asset_reports, "reconstruction": str(folder.resolve()),
+              "deformation": detail,
               "limitations": ["Offline preview only; not validated or installed in game.",
-                              "High head only; low LOD, away side, normals and animation are not updated.",
+                              "High head only; low LOD, normals and animation are not updated.",
                               "The donor eye tiles, hair and hidden surfaces remain unchanged."]}
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

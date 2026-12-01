@@ -193,8 +193,25 @@ VIF position payload offset, following previous-batch copies. A read-only
 census checked all 479 inventoried high faces and 27 individual low faces:
 all 1,101,859 decoded slots matched their source bytes; 516,539 slots reused
 an earlier source position. This identifies where a position edit must be
-made without rebuilding copy lists. It does not interpret the associated
-transform/animation metadata or prove runtime behavior.
+made without rebuilding copy lists.
+
+The VU1 program at `0x22..0x49` and `0x104..0x171` also identifies
+per-batch transform groups preceding the copy lists. Each group gives a
+matrix address, the first fresh-vertex input address, a vertex count and
+zero or more sequential blend records. Each blend names another matrix and
+two fixed-point values; the VU converts them with `ITOF15` and blends matrix
+components. `face_transform_metadata.py` maps these records to each original
+position and then to copied output slots. It validates packet coverage and
+refuses unsupported records; the position writer checks the resulting
+bindings before and after each edit.
+
+All 506 inventoried high and own-low face scenes passed that check: 585,320
+fresh positions, of which 250,864 have one or two blend records; all
+1,101,859 output slots had a binding. The observed matrix addresses were
+71 through 239 in increments of seven. This is a structural mapping, not a
+decoded skeleton: actual bone identities, transforms, facial expressions,
+and in-game animation correctness remain unverified. In particular, changing
+rest positions may cause skinning artifacts even if every binding is intact.
 
 The experimental `native_face_geometry.py` API edits those position bytes
 only, rejects conflicting values for copied output slots, and verifies that
@@ -409,12 +426,13 @@ each triplet belongs to one vertex.
 python scripts\deform_player_face.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (Europe).iso" --pid 754 --reconstruction C:\Temp\bretzel-3ddfa --bfm C:\Models\3ddfa\bfm_noneck_v3.pkl --face C:\Temp\bretzel-face\fitted_face.png --out C:\Temp\bretzel-donor-mesh
 ```
 
-The output is a **standalone experimental home package** and browser preview;
+The output is **standalone experimental home and away packages** and a home
+browser preview. The tool refuses mismatched original high-head scenes;
 `--face` supplies a previously fitted atlas only to the preview, not to the
 package. For a Bretzel/PID-754 probe, 1,259 output slots changed and maximum
 displacement was 1,248 native units (5.3% of the 23,665-unit face extent).
 The result was visually inspected in the offline viewer, not in the game.
-The low view remains the original fallback; away, separate eyes, normals,
+The low view remains the original fallback; separate eyes, normals,
 hair/scalp, neck and animation were not adapted. Eye, mouth and landmark
 correspondence and the assumed local-space depth scale remain approximations.
 No quality threshold, production installation or animation compatibility is
