@@ -447,6 +447,23 @@ correspondence and the assumed local-space depth scale remain approximations.
 No quality threshold, production installation or animation compatibility is
 established by successful serialization.
 
+### One-command offline experiment
+
+The review-only pipeline runs reconstruction, donor ranking and atlas
+fitting, shape transfer and both-side texture embedding from a single
+portrait snapshot:
+
+```powershell
+python scripts\prototype_player_face.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (Europe).iso" --portrait assets\PS_out\2002089.png --out C:\Temp\bretzel-prototype --onnx C:\Models\3ddfa\mb1_120x120.onnx --bfm C:\Models\3ddfa\bfm_noneck_v3.pkl --tri C:\Models\3ddfa\tri.pkl --params C:\Models\3ddfa\param_mean_std_62d_120x120.pkl --select-pid 754
+```
+
+Omit `--select-pid` for automatic donor selection. This is a per-player
+experiment, not a league-wide unique PID assignment. Open
+`native\preview\index.html`; `report.json` identifies the packages and
+limitations. The output directory must be new. A failed stage leaves its
+partial output for inspection and does not produce a completion report.
+The result is not installed into an ISO or validated in game.
+
 ## Candidate pipeline and gates
 
 1. **Texture-only baseline.** Edit the existing model-local face masters

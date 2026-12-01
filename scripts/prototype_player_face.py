@@ -1,0 +1,57 @@
+"""Experimental one-portrait face-to-native-package pipeline; not game validated."""
+import argparse
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+import deform_player_face
+import fit_player_face
+import reconstruct_player_face
+
+
+def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
+        tri: Path, params: Path, *, candidates: int = 12,
+        selected_pid: int | None = None) -> dict:
+    if output.exists():
+        raise ValueError(f"Output already exists: {output}")
+    portrait_bytes = portrait.read_bytes()
+    portrait_hash = hashlib.sha256(portrait_bytes).hexdigest()
+    output.mkdir(parents=True)
+    snapshot = output / ("portrait" + portrait.suffix)
+    snapshot.write_bytes(portrait_bytes)
+    model = reconstruct_player_face.run(snapshot, output / "reconstruction", onnx, bfm, tri, params)
+    fitted = fit_player_face.run(iso, snapshot, output / "texture", limit=candidates,
+                                 selected_pid=selected_pid)
+    if model["portrait_sha256"] != portrait_hash or fitted["portrait_sha256"] != portrait_hash:
+        raise ValueError("Portrait changed between reconstruction and texture fitting")
+    native = deform_player_face.run(iso, fitted["selected_pid"], output / "reconstruction",
+                                    bfm, output / "native", output / "texture" / "fitted_face.png",
+                                    embed_texture=True)
+    report = {"portrait_sha256": model["portrait_sha256"], "selected_pid": fitted["selected_pid"],
+              "candidate_selection": fitted["selection"], "assets": native["assets"],
+              "deformation": native["deformation"],
+              "status": "experimental offline preview; not in-game validated",
+              "limitations": native["limitations"]}
+    (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("iso-source", "portrait", "out", "onnx", "bfm", "tri", "params"):
+        parser.add_argument("--" + arg, required=True, type=Path)
+    parser.add_argument("--candidates", type=int, default=12)
+    parser.add_argument("--select-pid", type=int, help="Override automatic donor selection")
+    args = parser.parse_args()
+    try:
+        report = run(args.iso_source, args.portrait, args.out, args.onnx, args.bfm,
+                     args.tri, args.params, candidates=args.candidates, selected_pid=args.select_pid)
+        print(json.dumps(report, indent=2))
+        print(f"Open {args.out / 'native' / 'preview' / 'index.html'}")
+    except (OSError, ValueError, KeyError, struct.error) as error:
+        parser.exit(1, f"ERROR: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
