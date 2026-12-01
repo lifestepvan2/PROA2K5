@@ -27,6 +27,59 @@ def _seconds(txt):
     return int(m.group(1)) * 60 + int(m.group(2)) if m else 0
 
 
+def parse_team_results(html):
+    """Regular-season record, cross-checked against the team's published counting totals."""
+    soup = BeautifulSoup(html, "html.parser")
+    tables = [
+        [[c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])]
+         for row in table.find_all("tr")]
+        for table in soup.find_all("table")
+    ]
+    summaries = [rows for rows in tables if len(rows) >= 3
+                 and rows[0][:3] == ["", "G", "2P-A-R"]
+                 and rows[2] and rows[2][0] == "Gegner"]
+    if not summaries:
+        raise ValueError("Team page has no regular-season counting summary")
+    summary = summaries[0]
+    header = summary[0]
+    if "P" not in header or any(len(row) != len(header) for row in summary[1:3]):
+        raise ValueError("Incomplete team counting summary")
+    name = summary[1][0]
+    published_games = int(summary[1][header.index("G")])
+    published_points = int(summary[1][header.index("P")])
+    published_against = int(summary[2][header.index("P")])
+    wins = losses = points = against = 0
+    for rows in tables:
+        if not rows or "Spieltag" not in rows[0]:
+            continue
+        for row in rows[1:]:
+            if not row or row[0] != "Runde HR":
+                continue
+            if len(row) != 7:
+                raise ValueError(f"{name}: incomplete regular-season fixture")
+            score = row[6].removeprefix("Ergebnis").strip()
+            if score in ("", "--:--", "-:-"):
+                continue
+            match = re.fullmatch(r"(\d+):(\d+)", score)
+            if match is None:
+                raise ValueError(f"{name}: invalid regular-season result {score!r}")
+            home = row[4].removeprefix("Heim ").strip()
+            away = row[5].removeprefix("Gast ").strip()
+            if name not in (home, away):
+                raise ValueError(f"{name}: fixture belongs to different teams")
+            a, b = map(int, match.groups())
+            a, b = (a, b) if name == home else (b, a)
+            if a == b:
+                raise ValueError(f"{name}: tied/incomplete basketball result {score!r}")
+            wins += a > b
+            losses += a < b
+            points += a
+            against += b
+    if (wins + losses, points, against) != (published_games, published_points, published_against):
+        raise ValueError(f"{name}: regular-season fixtures disagree with published totals")
+    return {"wins": wins, "losses": losses, "points_for": points, "points_against": against}
+
+
 def _row_totals(header, cells, *, strict=False):
     """Counting stats from one summary row. Cells hold 'total average' pairs, shooting cells 'made - att average - ... pct'."""
     c = dict(zip(header, cells))

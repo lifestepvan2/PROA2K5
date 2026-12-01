@@ -12,7 +12,7 @@ Usage
 
 Options
     --refresh       Re-fetch pages even if HTML cache exists
-    --no-stats      Skip per-player stats pages (faster; no minutes sorting)
+    --no-stats      Not supported for OVR-first rating generation; cached HTML needs no refresh
     --season STR    Season string used in URLs/cache (default: 2026_2027)
     --history-seasons INT
                     Previous seasons pooled into each player's stats (default: 5, 0 = current season only).
@@ -22,6 +22,8 @@ Options
     --teams-only    Print discovered team IDs and exit
     --stats-json-only
                     Rebuild data/proa_stats.json (pooled site stats plus full season/career histories) and exit
+    --rating-report PATH
+                    Save the generated, pre-override rating acceptance report as JSON
 
 Cache location : cache/proa_{season}/   (HTML + parsed JSON)
 Output default : proa_scraped.xlsx  in project root; data/proa_stats.json is written on every run
@@ -65,8 +67,9 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Paths & project imports
 # ---------------------------------------------------------------------------
-from proa_attr_model import ALL_ATTRS, HIDDEN_ATTRS, build_ratings, league_defense_averages, player_context
-from season_stats import available_seasons, parse_season_totals, player_history, pool_seasons, team_relative_plus_minus
+from proa_attr_model import ALL_ATTRS, HIDDEN_ATTRS
+from proa_rating_model import rate_rosters
+from season_stats import available_seasons, parse_season_totals, parse_team_results, player_history, pool_seasons
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -79,7 +82,6 @@ PORTRAIT_URL_TPL = "https://api.2basketballbundesliga.de/pics2/{season}/pc/{play
 
 REQUEST_DELAY   = 1.0   # seconds between live requests
 HISTORY_SEASONS = 5     # previous seasons pooled into the stats (see season_stats.py)
-DEFAULT_RATING  = 69
 MAX_PLAYERS     = 17  # team record capacity in build_roster.py (ROSTER_SLOTS)
 
 # Headshot IDs 9000-9999 are reserved for ProA players.
@@ -639,10 +641,11 @@ def scrape_all(
 # ---------------------------------------------------------------------------
 # Excel writer
 # ---------------------------------------------------------------------------
-def current_season_seconds(p: dict) -> int:
+def current_season_seconds(p: dict, year: int | None = None) -> int:
     """ProA minutes (in seconds) logged in the current season; 0 when the player has not played yet."""
-    year = int(p.get("history_anchor", 2026))
-    return p.get("history", {}).get("seasons", {}).get(f"{year}_{year + 1}", {}).get("SEC", 0)
+    year = year or int(p.get("history_anchor", datetime.date.today().year))
+    return (p.get("history", {}).get("seasons", {}).get(f"{year}_{year + 1}", {})
+            .get("totals", {}).get("SEC", 0))
 
 
 def birth_date(p: dict) -> tuple[int, int, int]:
@@ -651,10 +654,11 @@ def birth_date(p: dict) -> tuple[int, int, int]:
     return tuple(int(x) for x in parts) if all(x is not None for x in parts) else (9999, 12, 31)
 
 
-def triage_roster(players: list[dict], max_players: int) -> tuple[list[dict], list[dict]]:
+def triage_roster(players: list[dict], max_players: int, *,
+                  year: int | None = None) -> tuple[list[dict], list[dict]]:
     """Keep at most *max_players*. Players are dropped by fewest current-season minutes first; among equal minutes
     (typically 0:00) the youngest goes first. Returns (kept in input order, dropped in drop order)."""
-    drop_order = sorted(players, key=lambda p: (current_season_seconds(p), tuple(-x for x in birth_date(p))))
+    drop_order = sorted(players, key=lambda p: (current_season_seconds(p, year), tuple(-x for x in birth_date(p))))
     dropped = drop_order[:max(0, len(players) - max_players)]
     return [p for p in players if not any(p is d for d in dropped)], dropped
 
@@ -667,7 +671,8 @@ def write_excel(
     headshot_map: dict[int, int] | None = None,
     overrides: dict[int, dict] | None = None,
     rating_year: int | None = None,
-) -> None:
+    team_results: dict[int, dict] | None = None,
+) -> dict:
     """
     Write scraped roster data to an Excel workbook.
 
@@ -677,9 +682,8 @@ def write_excel(
     The "ProA ID" column is the last column and gives a persistent player ID
     for portrait/face matching.
 
-    Attribute columns are assigned by the stats model in proa_attr_model.py
-    (build_ratings), which outputs the 2K5 attributes directly.  DEFAULT_RATING
-    (69) is used only as a fallback for any attribute not covered by the model.
+    Team-aware OVR targets are fitted to actual attributes and validated before
+    applying permanent overrides. The returned report describes the unoverridden model.
     Within each team, players are sorted by pooled minutes per game descending. Teams over *max_players* are
     triaged first (triage_roster: fewest current-season minutes, then youngest, are dropped).
     """
@@ -690,14 +694,23 @@ def write_excel(
     total_players = 0
     hmap = headshot_map or {}
     manual = load_overrides() if overrides is None else overrides
-    defense_averages = league_defense_averages([p for team in rosters.values() for p in team])
+    year = rating_year or datetime.date.today().year
+    selected, dropped_by_team = {}, {}
+    for tid, players in rosters.items():
+        selected[tid], dropped_by_team[tid] = triage_roster(players, max_players, year=year)
+    if team_results is None:
+        raise ValueError("Regular-season team results are required to generate ratings")
+    generated, report = rate_rosters(selected, team_results, year)
+    print(f"  Ratings before overrides: median {report['median']:.2f}, "
+          f"range {report['minimum']:.2f}..{report['maximum']:.2f}, >90: {report['above_90']}")
+    for warning in report["warnings"]:
+        print(f"  WARNING: {warning}")
 
     for team_id, players in rosters.items():
         _, sheet_name = TEAM_MAP[team_id]
         sheet_name    = sheet_name[:31]  # Excel 31-char limit
 
-        relative_pm = team_relative_plus_minus(players, rating_year or datetime.date.today().year)
-        kept, dropped = triage_roster(players, max_players)
+        kept, dropped = selected[team_id], dropped_by_team[team_id]
         # Sort by pooled minutes per game (independent of how many seasons a player has); players without
         # any recorded games (new signings) fall to the bottom.
         top = sorted(
@@ -717,15 +730,11 @@ def write_excel(
             proa_id = p.get("proa_id")
             headshot_id = hmap.get(int(proa_id)) if proa_id is not None else None
 
-            # Build a PlayerContext from the scraped data and run the
-            # attribute pipeline to get pre-assigned ratings.
-            ctx = player_context(p, year=rating_year, defense_averages=defense_averages,
-                                 relative_plus_minus=relative_pm[proa_id])
-            computed_ratings = build_ratings(ctx)
+            computed_ratings = generated[proa_id]
 
             first, last = sanitize_names(p.get("first_name"), p.get("last_name"))
             history = p.get("history", {}).get("seasons", {})
-            anchor = int(p.get("history_anchor", 2026))
+            anchor = int(p.get("history_anchor", year))
             span = anchor - min(int(s.split("_")[0]) for s in history) + 1 if history else 1
             row_data: dict[str, object] = {
                 "First Name":          first,
@@ -753,7 +762,7 @@ def write_excel(
         total_players += len(top)
         print(f"  Sheet '{sheet_name}': {len(top)} player(s) written")
         for p in dropped:
-            sec = current_season_seconds(p)
+            sec = current_season_seconds(p, year)
             print(f"    Triage: dropped {p.get('proa_id')} {p.get('first_name')} {p.get('last_name')} "
                   f"({sec // 60}:{sec % 60:02d} min this season, born {p.get('birth_year')})")
 
@@ -765,6 +774,7 @@ def write_excel(
     print(f"Wrote {total_players} player rows across {len(rosters)} team sheet(s)")
     print(f"Output: {output_path}")
     print(f"{'='*60}\n")
+    return report
 
 
 STATS_JSON_PATH = PROJECT_ROOT / "data" / "proa_stats.json"
@@ -810,7 +820,7 @@ def main() -> None:
     ap.add_argument("--refresh",    action="store_true",
                     help="Re-fetch all HTML pages, ignoring existing cache")
     ap.add_argument("--no-stats",   action="store_true",
-                    help="Skip per-player stats pages (no minutes-based sorting)")
+                    help="Unsupported for rating generation: current-season stats are required")
     ap.add_argument("--season",     default="2026_2027",
                     help="Season string used in URLs/cache dir (default: 2026_2027)")
     ap.add_argument("--history-seasons", type=int, default=HISTORY_SEASONS,
@@ -826,9 +836,13 @@ def main() -> None:
                     help="Rebuild data/proa_stats.json from the cache and exit (leaves the workbook untouched)")
     ap.add_argument("--overrides", type=Path, default=OVERRIDES, help="manual ID-keyed player field overrides")
     ap.add_argument("--blacklist", type=Path, default=BLACKLIST, help="ProA IDs excluded even from cached rosters")
+    ap.add_argument("--rating-report", type=Path,
+                    help="Write the unoverridden rating acceptance report as JSON")
     args = ap.parse_args()
     if args.history_seasons < 0:
         ap.error("--history-seasons must be non-negative")
+    if args.no_stats and not args.teams_only:
+        ap.error("--no-stats cannot generate the OVR-first ratings; omit it to reuse cached HTML")
     if not 1 <= args.top <= MAX_PLAYERS:
         ap.error(f"--top must be between 1 and {MAX_PLAYERS} (team record capacity)")
 
@@ -861,6 +875,11 @@ def main() -> None:
     if args.stats_json_only:
         report_missing_portraits(rosters, args.season)
         return
+    team_results = {
+        tid: parse_team_results(fetch_html(KADER_URL_TPL.format(team_id=tid), args.season,
+                                           f"team_{tid}_kader"))
+        for tid in rosters
+    }
 
     # Gather all unique player IDs and assign/maintain stable headshot IDs.
     all_proa_ids = [
@@ -881,8 +900,12 @@ def main() -> None:
     for players in rosters.values():
         for player in players:
             player["history_anchor"] = int(args.season.split("_")[0])
-    write_excel(rosters, Path(args.output), cols, max_players=args.top, headshot_map=headshot_map,
-                overrides=manual, rating_year=int(args.season.split("_")[0]))
+    report = write_excel(rosters, Path(args.output), cols, max_players=args.top, headshot_map=headshot_map,
+                         overrides=manual, rating_year=int(args.season.split("_")[0]),
+                         team_results=team_results)
+    if args.rating_report:
+        args.rating_report.parent.mkdir(parents=True, exist_ok=True)
+        args.rating_report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from proa_attr_model import ALL_ATTRS, PIPELINE, PlayerContext, apply_impact_scaling, apply_relative_impact_scaling, apply_quality_balance, build_ratings, hidden_ratings, league_defense_averages, player_context
+from proa_attr_model import ALL_ATTRS, PIPELINE, PlayerContext, fit_overall_target, build_ratings, hidden_ratings, league_defense_averages
 from rating_map_2k5 import HIDDEN_ATTR_OFFSETS, HIDDEN_BOUNDS, HIDDEN_TIERS
 from overall_data import player_extras
 from overall_model import predict_overall
@@ -71,7 +71,7 @@ class HiddenRatingsTests(unittest.TestCase):
     def test_random_emotion_only_generated_range_and_final_speed(self):
         with patch("proa_attr_model.random.randint", side_effect=[0, 5]) as rng:
             for expected in (0, 5):
-                values = build_ratings(self.context())
+                values = build_ratings(self.context(), target_overall=80)
                 self.assertEqual(values["Emotion"], expected)
                 self.assertEqual(values["Fastbreak"], max(50, min(99, values["Speed"])))
             self.assertEqual(rng.call_count, 2)
@@ -105,71 +105,12 @@ class HiddenRatingsTests(unittest.TestCase):
         self.assertEqual(pool_seasons({2026: totals(10, 6000, 100, 0)}, 2026)["fouls_per_min"], 0)
 
 
-class ImpactScalingTests(unittest.TestCase):
-    def test_relative_pm_scales_by_positive_position_weights_and_caps(self):
-        model = {"attributes": ["Passing", "Block", "Durability", "Steal"],
-                 "positions": {"PG": {"weights": [2, 1, 0, -1]},
-                               "C": {"weights": [1, 2, 0, -1]}}}
-        with patch("overall_model.load_model", return_value=model):
-            for position in ("PG", "C"):
-                for rpm, largest, smaller in ((100, 7, 4), (3, 3, 2), (-100, -1, 0),
-                                              (0, 0, 0), (None, 0, 0)):
-                    with self.subTest(position=position, rpm=rpm):
-                        ctx = player_context({"position": position}, relative_plus_minus=rpm)
-                        ratings = dict.fromkeys(ALL_ATTRS, 70)
-                        apply_relative_impact_scaling(ratings, ctx)
-                        main, secondary = ("Passing", "Block") if position == "PG" else ("Block", "Passing")
-                        self.assertEqual(ratings[main], 70 + largest)
-                        self.assertEqual(ratings[secondary], 70 + smaller)
-                        self.assertTrue(all(ratings[a] == 70 for a in ALL_ATTRS if a not in (main, secondary)))
-
-    def test_relative_pm_build_increases_overall_and_keeps_fastbreak_consistent(self):
-        with patch("proa_attr_model.random.randint", return_value=0):
-            for position in ("PG", "C"):
-                ctx = PlayerContext(position=position, birth_year=1998, rating_year=2026)
-                base = build_ratings(ctx)
-                adjusted = build_ratings(replace(ctx, relative_plus_minus=7))
-                self.assertGreater(predict_overall(position, adjusted), predict_overall(position, base))
-                self.assertEqual(adjusted["Fastbreak"], max(50, min(99, adjusted["Speed"])))
-
-    def test_relative_pm_invalid_input_and_missing_model_fail(self):
-        with self.assertRaisesRegex(ValueError, "finite RPM"):
-            apply_relative_impact_scaling({}, PlayerContext(relative_plus_minus=float("nan")))
-        with patch("overall_model.load_model", return_value=None), \
-                self.assertRaisesRegex(ValueError, "fitted Overall model"):
-            apply_relative_impact_scaling({}, PlayerContext(relative_plus_minus=2))
-
-    def test_signed_normalized_pm_floor_and_caps(self):
-        for pm, mpg, expected in ((5, 20, 8), (-3, 30, -3), (2, 5, 6),
-                                  (100, 20, 10), (-100, 20, -3), (0, 20, 0),
-                                  (None, None, 0)):
-            with self.subTest(pm=pm, mpg=mpg):
-                ctx = player_context({"plus_minus_avg": pm, "plus_minus_mpg": mpg})
-                ratings = dict.fromkeys(ALL_ATTRS, 70)
-                apply_impact_scaling(ratings, ctx)
-                self.assertEqual(set(ratings.values()), {70 + expected})
-
-    def test_minutes_alone_no_longer_lift_ratings_and_scoring_stays(self):
-        for minutes in (0, 5, 20, 40):
-            ctx = PlayerContext(games=10, minutes_total_sec=10 * minutes * 60, points_avg=21)
-            ratings = dict.fromkeys(ALL_ATTRS, 70)
-            apply_impact_scaling(ratings, ctx)
-            self.assertEqual(ratings["Speed"], 70)
-            self.assertEqual(ratings["Close Shot"], 76)
-
-    def test_incomplete_or_nonfinite_pm_inputs_fail_explicitly(self):
-        for pm, mpg in ((2, None), (float("nan"), 20), (2, float("inf")), (2, -1)):
-            with self.subTest(pm=pm, mpg=mpg), self.assertRaisesRegex(ValueError, "Plus/minus"):
-                apply_impact_scaling(dict.fromkeys(ALL_ATTRS, 70),
-                                     PlayerContext(plus_minus_avg=pm, plus_minus_mpg=mpg))
-
-
-class QualityBalanceTests(unittest.TestCase):
+class TargetFittingTests(unittest.TestCase):
     def overall(self, ctx, ratings):
         return predict_overall(ctx.position, ratings, ctx.height_m, ctx.weight_kg,
                                player_extras(ratings, ratings))
 
-    def test_young_low_minutes_retain_70_to_75_even_with_lucky_shooting(self):
+    def test_targets_are_realized_for_every_position(self):
         with patch("proa_attr_model.random.randint", return_value=0):
             for position, height, weight in (("PG", 1.9, 85), ("SG", 1.96, 90),
                                             ("SF", 2, 95), ("PF", 2.06, 105), ("C", 2.12, 110)):
@@ -180,42 +121,56 @@ class QualityBalanceTests(unittest.TestCase):
                                             minutes_total_sec=20 * minutes * 60, points_avg=2,
                                             fg_pct=100, fg3_pct=100, ft_pct=100, fga_avg=1,
                                             fouls_per_min=.1)
-                        ratings = build_ratings(ctx)
-                        self.assertTrue(69.5 <= self.overall(ctx, ratings) < 75.5)
-                        self.assertTrue(all(50 <= ratings[name] <= 99 for name in ALL_ATTRS))
+                        for target in (70, 80, 90):
+                            ratings = build_ratings(ctx, target_overall=target)
+                            self.assertAlmostEqual(self.overall(ctx, ratings), target, delta=.1)
+                            self.assertTrue(all(50 <= ratings[name] <= 99 for name in ALL_ATTRS))
 
-    def test_balance_changes_real_attributes_and_preserves_specialists_and_hidden_values(self):
+    def test_fitting_preserves_shooting_and_hidden_values(self):
         ctx = PlayerContext(position="PG", birth_year=1998, rating_year=2026,
                             games=30, minutes_total_sec=30 * 30 * 60, points_avg=22,
                             assists_avg=8, fg_pct=55, fg3_pct=45, ft_pct=90,
-                            turnovers_avg=1.5, fga_avg=15, fouls_per_min=.1,
-                            plus_minus_avg=10, plus_minus_mpg=30)
+                            turnovers_avg=1.5, fga_avg=15, fouls_per_min=.1)
         ratings = {}
         for _, fn in PIPELINE:
             fn(ratings, ctx)
         with patch("proa_attr_model.random.randint", return_value=3):
             ratings.update(hidden_ratings(ctx, ratings["Speed"]))
         before = ratings.copy()
-        apply_quality_balance(ratings, ctx)
-        self.assertLess(self.overall(ctx, ratings), self.overall(ctx, before) - 3)
-        self.assertLess(self.overall(ctx, ratings), 95)
-        self.assertGreaterEqual(ratings["3pt Shot"], 90)
+        fit_overall_target(ratings, ctx, 85)
+        self.assertAlmostEqual(self.overall(ctx, ratings), 85, delta=.1)
+        self.assertEqual(ratings["3pt Shot"], before["3pt Shot"])
+        self.assertEqual(ratings["Free Throws"], before["Free Throws"])
         self.assertNotEqual([ratings[n] for n in ALL_ATTRS], [before[n] for n in ALL_ATTRS])
         self.assertEqual({n: ratings[n] for n in HIDDEN_ATTR_OFFSETS if n != "Fastbreak"},
                          {n: before[n] for n in HIDDEN_ATTR_OFFSETS if n != "Fastbreak"})
         self.assertEqual(ratings["Fastbreak"], ratings["Speed"])
-        values = []
-        with patch("proa_attr_model.random.randint", return_value=3):
-            for pm in (-6, 0, 6, 10):
-                more_impact = replace(ctx, plus_minus_avg=pm)
-                values.append(self.overall(more_impact, build_ratings(more_impact)))
-        self.assertEqual(values, sorted(values))
-        self.assertGreater(values[-1], values[0])
+
+    def test_same_target_retains_physical_and_age_differences(self):
+        ctx = PlayerContext(position="C", height_m=2.02, weight_kg=95, birth_year=2000,
+                            rating_year=2026, proa_id=123)
+        ordinary = build_ratings(ctx, target_overall=80)
+        taller = build_ratings(replace(ctx, height_m=2.16, weight_kg=120), target_overall=80)
+        veteran = build_ratings(replace(ctx, birth_year=1988), target_overall=80)
+        self.assertGreater(taller["Block"], ordinary["Block"])
+        self.assertLess(taller["Speed"], ordinary["Speed"])
+        self.assertLess(veteran["Speed"], ordinary["Speed"])
+        self.assertEqual(ordinary, build_ratings(ctx, target_overall=80))
 
     def test_missing_fitted_model_is_an_explicit_error(self):
         with patch("overall_model.predict_overall", return_value=None):
             with self.assertRaisesRegex(ValueError, "finite fitted Overall"):
-                build_ratings(PlayerContext())
+                build_ratings(PlayerContext(), target_overall=80)
+
+    def test_invalid_or_unreachable_targets_fail(self):
+        for target in (float("nan"), 64, 96):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "Invalid target"):
+                build_ratings(PlayerContext(), target_overall=target)
+        ratings = dict.fromkeys(ALL_ATTRS, 99)
+        ratings.update(hidden_ratings(PlayerContext(), 99))
+        with patch("proa_attr_model.PROTECTED_ATTRS", frozenset(ALL_ATTRS)), \
+                self.assertRaisesRegex(ValueError, "cannot fit"):
+            fit_overall_target(ratings, PlayerContext(), 65)
 
 
 if __name__ == "__main__":

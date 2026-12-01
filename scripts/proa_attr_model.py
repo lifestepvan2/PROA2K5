@@ -7,23 +7,22 @@ Stats-driven attribute model for ProA roster imports. It outputs the 19 NBA 2K5 
 Pipeline overview
 -----------------
 Each step is a function with signature (ratings: Ratings, ctx: PlayerContext) -> None.
-Visible-stat steps mutate *ratings* in-place in the order listed in PIPELINE.
-The final quality balance runs after hidden attributes have been generated.
+The roster model assigns target OVR first. Visible-stat steps mutate *ratings*
+in-place in the order listed in PIPELINE; final target fitting runs after hidden
+attributes have been generated.
 To disable a step, comment it out of PIPELINE. To add a new rule, add a function
 and append it to PIPELINE — no other wiring is required.
 
 Steps
 -----
 1. apply_position_baseline     – Set all 19 attrs from positional archetype
-2. apply_impact_scaling        – Adjust all attrs by normalized plus/minus, plus scoring load
-2b. apply_relative_impact_scaling – Current-season teammate-relative PM, weighted by position
-3. apply_stat_modifiers        – Targeted deltas per individual stat (3P%, AST, REB …)
-4. apply_physical_modifiers    – Height and weight → athleticism / size adjustments
-5. apply_age_modifiers         – Career arc: raw youth vs IQ of veterans
-6. apply_positional_floors     – Guarantee no position is "unplayable"
-7. apply_quality_balance       – Rebalance actual attributes using the fitted OVR
+2. apply_stat_modifiers        – Targeted deltas per individual stat (3P%, AST, REB …)
+3. apply_physical_modifiers    – Height and weight → athleticism / size adjustments
+4. apply_age_modifiers         – Career arc: raw youth vs IQ of veterans
+5. apply_positional_floors     – Guarantee no position is "unplayable"
+6. fit_overall_target          – Fit actual attributes to the roster model's target OVR
 
-The final balance runs after hidden attributes, since they contribute to OVR.
+The final fit includes hidden attributes, since they contribute to OVR.
 
 Attribute names are the column names of proa_scraped.xlsx (ALL_ATTRS).
 
@@ -117,9 +116,7 @@ class PlayerContext:
     rating_year:      int | None = None
     league_steals_avg: float = 0.0
     league_blocks_avg: float = 0.0
-    plus_minus_avg:   float | None = None  # pooled only from seasons with >=10 games
-    plus_minus_mpg:   float | None = None  # minutes from those same seasons
-    relative_plus_minus: float | None = None
+    proa_id:          int | None = None
 
     # --- Derived (read-only properties) ---
 
@@ -256,66 +253,7 @@ def apply_position_baseline(ratings: Ratings, ctx: PlayerContext) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Step 2 – Impact scaling (plus/minus + scoring)
-# ---------------------------------------------------------------------------
-# Point-scoring bonus: only applied to offensive attributes, so a dominant
-# scorer stands out offensively without becoming a superhuman defender.
-# Shares < 1: the old model boosted only part of the components of that attribute.
-
-_SCORING_SHARES: dict[str, float] = {
-    "Close Shot": 1, "Midrange Shot": 1, "3pt Shot": 1, "Layup": 1,
-    "Post Offense": 2 / 3, "Dunk": 1 / 2, "Offensive Awareness": 2 / 3,
-}
-
-def apply_impact_scaling(ratings: Ratings, ctx: PlayerContext) -> None:
-    """
-    Step 2: Apply normalized plus/minus from eligible seasons (>=10 games),
-    plus a targeted scoring bonus for high-usage offensive players.
-    """
-    if ctx.plus_minus_avg is not None:
-        if (ctx.plus_minus_mpg is None or not math.isfinite(ctx.plus_minus_avg)
-                or not math.isfinite(ctx.plus_minus_mpg) or ctx.plus_minus_mpg < 0):
-            raise ValueError("Plus/minus requires finite PM and nonnegative matching MPG")
-        impact_bonus = max(-3, min(10, round(32 * ctx.plus_minus_avg / max(ctx.plus_minus_mpg, 10))))
-        _add_many(ratings, list(ALL_ATTRS), impact_bonus)
-
-    # Scoring bonus layered on top of the PM adjustment
-    pts = ctx.points_avg
-    if pts > 20:
-        _add_shares(ratings, 6, _SCORING_SHARES)
-    elif pts > 15:
-        _add_shares(ratings, 4, _SCORING_SHARES)
-    elif pts > 10:
-        _add_shares(ratings, 2, _SCORING_SHARES)
-
-
-def apply_relative_impact_scaling(ratings: Ratings, ctx: PlayerContext) -> None:
-    """Apply capped RPM, proportionally weighted by positive positional OVR coefficients."""
-    if ctx.relative_plus_minus is None:
-        return
-    if not math.isfinite(ctx.relative_plus_minus):
-        raise ValueError("Relative plus/minus requires a finite RPM")
-    if __package__:
-        from .overall_model import load_model
-    else:
-        from overall_model import load_model
-    model = load_model()
-    if model is None:
-        raise ValueError("Relative plus/minus requires the fitted Overall model")
-    position = ctx.position if ctx.position in _POSITION_BASELINES else "SG"
-    weights = model["positions"][position]["weights"]
-    maximum = max(weights)
-    if maximum <= 0 or not all(math.isfinite(w) for w in weights):
-        raise ValueError("Relative plus/minus requires finite OVR weights with a positive maximum")
-    bonus = max(-1, min(7, round(ctx.relative_plus_minus)))
-    _add_shares(ratings, bonus, {
-        attr: max(0, weight) / maximum
-        for attr, weight in zip(model["attributes"], weights)
-    })
-
-
-# ---------------------------------------------------------------------------
-# Step 3 – Stat modifiers (per-stat targeted deltas)
+# Step 2 – Stat modifiers (per-stat targeted deltas)
 # ---------------------------------------------------------------------------
 # Each rule maps a scraper stat threshold to the attributes it most directly
 # reflects.  Rules are intentionally split by threshold level so the magnitude
@@ -328,7 +266,7 @@ _MIN_GAMES_FOR_PCT_STATS = 5
 
 def apply_stat_modifiers(ratings: Ratings, ctx: PlayerContext) -> None:
     """
-    Step 3: Apply targeted attribute adjustments based on individual season stats.
+    Step 2: Apply targeted attribute adjustments based on individual season stats.
     Each block is self-contained; add new stat → attribute mappings here.
     """
     g = ctx.games
@@ -445,7 +383,7 @@ def apply_stat_modifiers(ratings: Ratings, ctx: PlayerContext) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Step 4 – Physical modifiers (height + weight)
+# Step 3 – Physical modifiers (height + weight)
 # ---------------------------------------------------------------------------
 # These encode the physical archetypes the game already uses internally.
 # Tall heavy players become post anchors; small light guards become quick
@@ -454,7 +392,7 @@ def apply_stat_modifiers(ratings: Ratings, ctx: PlayerContext) -> None:
 
 def apply_physical_modifiers(ratings: Ratings, ctx: PlayerContext) -> None:
     """
-    Step 4: Adjust athleticism and physical attributes based on height and weight.
+    Step 3: Adjust athleticism and physical attributes based on height and weight.
     Works in two independent sub-passes (height then weight) so both contribute.
     """
     h = ctx.height_cm
@@ -538,7 +476,7 @@ def apply_physical_modifiers(ratings: Ratings, ctx: PlayerContext) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Step 5 – Age modifiers (career arc)
+# Step 4 – Age modifiers (career arc)
 # ---------------------------------------------------------------------------
 # Young players: more raw athleticism, more inconsistency.
 # Prime-age players: no adjustment (the baseline is calibrated for this range).
@@ -548,7 +486,7 @@ _MENTAL = {"Offensive Awareness": 1, "Defensive Awareness": 2 / 3, "Passing": 1 
 
 def apply_age_modifiers(ratings: Ratings, ctx: PlayerContext) -> None:
     """
-    Step 5: Encode the basketball career arc.
+    Step 4: Encode the basketball career arc.
       < 22  – raw athlete, poor decision-making
       22–29 – prime range (no adjustment)
       30–34 – slight decline in burst, gains in IQ and consistency
@@ -576,7 +514,7 @@ def apply_age_modifiers(ratings: Ratings, ctx: PlayerContext) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Step 6 – Positional floors (guarantee playability)
+# Step 5 – Positional floors (guarantee playability)
 # ---------------------------------------------------------------------------
 # Applied last so earlier steps cannot accidentally push an essential attribute
 # below a usable level.  _floor() only raises, never lowers.
@@ -622,7 +560,7 @@ _POSITIONAL_FLOORS: dict[str, dict[str, int]] = {
 
 def apply_positional_floors(ratings: Ratings, ctx: PlayerContext) -> None:
     """
-    Step 6: Guarantee no player is "unplayable" at their position.
+    Step 5: Guarantee no player is "unplayable" at their position.
     Raises attributes that fell below positional minimums; never lowers anything.
     """
     # Universal absolute floor for every attribute
@@ -648,12 +586,10 @@ def apply_positional_floors(ratings: Ratings, ctx: PlayerContext) -> None:
 
 PIPELINE: list[tuple[str, ModifierFn]] = [
     ("1_position_baseline",   apply_position_baseline),
-    ("2_impact_scaling",      apply_impact_scaling),
-    ("2b_relative_impact_scaling", apply_relative_impact_scaling),
-    ("3_stat_modifiers",      apply_stat_modifiers),
-    ("4_physical_modifiers",  apply_physical_modifiers),
-    ("5_age_modifiers",       apply_age_modifiers),
-    ("6_positional_floors",   apply_positional_floors),
+    ("2_stat_modifiers",      apply_stat_modifiers),
+    ("3_physical_modifiers",  apply_physical_modifiers),
+    ("4_age_modifiers",       apply_age_modifiers),
+    ("5_positional_floors",   apply_positional_floors),
 ]
 
 
@@ -671,8 +607,7 @@ def league_defense_averages(players: list[dict]) -> tuple[float, float]:
 
 
 def player_context(player: dict, *, year: int | None = None,
-                   defense_averages: tuple[float, float] = (0.0, 0.0),
-                   relative_plus_minus: float | None = None) -> PlayerContext:
+                   defense_averages: tuple[float, float] = (0.0, 0.0)) -> PlayerContext:
     fields = ("games", "minutes_total_sec", "points_avg", "assists_avg", "rebounds_avg",
               "rebounds_off_avg", "rebounds_def_avg", "steals_avg", "blocks_avg",
               "turnovers_avg", "fg_pct", "fg3_pct", "ft_pct", "fga_avg")
@@ -681,8 +616,7 @@ def player_context(player: dict, *, year: int | None = None,
         height_m=player.get("height_m") or 1.90, weight_kg=player.get("weight_kg") or 85.0,
         **{key: player.get(key) or 0 for key in fields},
         fouls_per_min=player.get("fouls_per_min"), rating_year=year,
-        plus_minus_avg=player.get("plus_minus_avg"), plus_minus_mpg=player.get("plus_minus_mpg"),
-        relative_plus_minus=relative_plus_minus,
+        proa_id=player.get("proa_id"),
         league_steals_avg=defense_averages[0], league_blocks_avg=defense_averages[1])
 
 
@@ -707,7 +641,7 @@ def hidden_ratings(ctx: PlayerContext, speed: int) -> Ratings:
         "Shoot or Pass": (round(99 - 49 * min(ctx.assists_avg / (0.75 * ctx.fga_avg), 1))
                           if played and ctx.fga_avg > 0 else 75),
         "Defense Clutch": defense,
-        "Emotion": random.randint(0, 5),
+        "Emotion": ctx.proa_id % 6 if ctx.proa_id is not None else random.randint(0, 5),
         "Fouls per Min": (round(20 + 79 * min(max(ctx.fouls_per_min, 0) / 0.20, 1))
                           if played and ctx.fouls_per_min is not None else 60),
         "Consistency": 75 if played and ctx.age >= 25 and ctx.mpg >= 20 else 50,
@@ -715,8 +649,14 @@ def hidden_ratings(ctx: PlayerContext, speed: int) -> Ratings:
     }
 
 
-def apply_quality_balance(ratings: Ratings, ctx: PlayerContext) -> None:
-    """Shift real visible attributes, not the OVR predictor or displayed formula."""
+FIT_TOLERANCE = 0.10
+PROTECTED_ATTRS = frozenset({"3pt Shot", "Free Throws"})
+
+
+def fit_overall_target(ratings: Ratings, ctx: PlayerContext, target: float) -> None:
+    """Preserve shooting and skill shape while fitting real attributes, including Fastbreak."""
+    if not math.isfinite(target) or not 65 <= target <= 95:
+        raise ValueError(f"Invalid target Overall: {target!r}")
     if __package__:
         from .overall_data import player_extras
         from .overall_model import predict_overall
@@ -729,42 +669,52 @@ def apply_quality_balance(ratings: Ratings, ctx: PlayerContext) -> None:
         value = predict_overall(position, values, ctx.height_m, ctx.weight_kg,
                                 player_extras(values, values))
         if value is None or not math.isfinite(value):
-            raise ValueError("Rating balance requires a finite fitted Overall prediction")
+            raise ValueError("Rating generation requires a finite fitted Overall prediction")
         return value
 
-    original = overall(ratings)
-    # Fixed league calibration: widen the lower/middle tiers, soften the elite
-    # tail, and leave high OVR earned by statistics rather than a player quota.
-    target = 80.25 + 1.8 * (original - 86)
-    if target > 88:
-        target = 88 + .1 * (target - 88)
-    if ctx.age < 22:
-        target = max(74, min(target, 75 + max(0, ctx.mpg - 5)))
-    best, best_error = None, (float("inf"), float("inf"))
-    # Integer attribute offsets preserve specialists and avoid rounding/clamp
-    # errors from assuming OVR changes one-for-one with attribute points.
-    for offset in range(-25, 26):
-        candidate = ratings.copy()
-        _add_many(candidate, list(ALL_ATTRS), offset)
+    adjustable = [a for a in ALL_ATTRS if a not in PROTECTED_ATTRS]
+
+    def finish(candidate: Ratings) -> Ratings:
         apply_positional_floors(candidate, ctx)
         candidate["Fastbreak"] = max(50, min(99, candidate["Speed"]))
-        predicted = overall(candidate)
-        if ctx.age < 22 and ctx.mpg <= 5 and not 69.5 <= predicted < 75.5:
-            continue
-        error = (abs(predicted - target), abs(offset))
-        if error < best_error:
-            best, best_error = candidate, error
-    if best is None:
-        raise ValueError("Cannot balance developmental ratings within the positional floors")
+        return candidate
+
+    candidates = []
+    for offset in range(-60, 61):
+        candidate = ratings.copy()
+        _add_many(candidate, adjustable, offset)
+        candidates.append(finish(candidate))
+    best = min(candidates, key=lambda values: abs(overall(values) - target))
+    # Resolve integer rounding without moving the measured shooting attributes.
+    for _ in range(20):
+        error = abs(overall(best) - target)
+        if error < FIT_TOLERANCE:
+            break
+        improvement = best
+        for attr in adjustable:
+            for delta in (-1, 1):
+                candidate = best.copy()
+                _add(candidate, attr, delta)
+                finish(candidate)
+                candidate_error = abs(overall(candidate) - target)
+                if candidate_error < error:
+                    improvement, error = candidate, candidate_error
+        if improvement is best:
+            break
+        best = improvement
+    if abs(overall(best) - target) > FIT_TOLERANCE:
+        raise ValueError(f"{ctx.proa_id}: cannot fit target Overall {target:.2f} "
+                         f"within {FIT_TOLERANCE}; closest is {overall(best):.2f}")
     ratings.update(best)
 
 
-def build_ratings(ctx: PlayerContext, *, debug: bool = False) -> Ratings:
+def build_ratings(ctx: PlayerContext, *, target_overall: float, debug: bool = False) -> Ratings:
     """
     Run the full attribute pipeline for one player and return a Ratings dict.
 
     Args:
         ctx:   Scraped player data wrapped in a PlayerContext.
+        target_overall: Assigned by proa_rating_model from current-season roster inputs.
         debug: If True, prints the ratings after each pipeline step.
 
     Returns:
@@ -778,9 +728,9 @@ def build_ratings(ctx: PlayerContext, *, debug: bool = False) -> Ratings:
             _print_debug_snapshot(label, ratings)
 
     ratings.update(hidden_ratings(ctx, ratings["Speed"]))
-    apply_quality_balance(ratings, ctx)
+    fit_overall_target(ratings, ctx, target_overall)
     if debug:
-        _print_debug_snapshot("7_quality_balance", {name: ratings[name] for name in ALL_ATTRS})
+        _print_debug_snapshot("6_target_overall", {name: ratings[name] for name in ALL_ATTRS})
         _print_debug_snapshot("hidden attributes", {name: ratings[name] for name in HIDDEN_ATTRS})
     return ratings
 
@@ -814,13 +764,13 @@ if __name__ == "__main__":
                        steals_avg=1.1, ft_pct=78.0)),
     ]
 
-    for name, ctx in demo_players:
-        r = build_ratings(ctx)
-        ovr = round(sum(r[attr] for attr in ALL_ATTRS) / len(ALL_ATTRS))
+    for (name, ctx), target in zip(demo_players, (90, 75, 82)):
+        r = build_ratings(ctx, target_overall=target)
+        ovr = target
         low = min(r.values())
         high = max(r.values())
         print(f"\n{'='*60}")
         print(f"  {name}  (pos={ctx.position}, age={ctx.age}, mpg={ctx.mpg:.1f})")
-        print(f"  avg OVR={ovr}  min={low}  max={high}")
+        print(f"  target OVR={ovr}  min={low}  max={high}")
         for attr in (*ALL_ATTRS, *HIDDEN_ATTRS):
             print(f"    {attr:<28} {r[attr]:>3}")

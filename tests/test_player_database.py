@@ -282,11 +282,14 @@ class PlayerDatabaseTests(unittest.TestCase):
         players = {435: [{"proa_id": 123, "first_name": "Jürgen", "last_name": "Groß",
                           "position": "PG", "jersey_number": 0, "birth_year": 2000,
                           "birth_month": 1, "birth_day": 1, "height_m": 1.9, "weight_kg": 85,
-                          "nationality": "DE"}]}
+                          "nationality": "DE", "history": {"seasons": {},
+                                                        "checked_seasons": ["2026_2027"]}}]}
         with contextlib.redirect_stdout(io.StringIO()):
             scraper.write_excel(players, output, db.SHEET_COLUMNS, headshot_map={123: 9000},
                                 overrides={123: {"Dunk": 99, "Shooting Hand": 0, "College": "Example",
-                                                 "Beard": 0, "Shades": 6, "Sock Length": 3}})
+                                                 "Beard": 0, "Shades": 6, "Sock Length": 3}},
+                                rating_year=2026, team_results={435: {"wins": 0, "losses": 0,
+                                                    "points_for": 0, "points_against": 0}})
         wb = openpyxl.load_workbook(output)
         ws = wb["Dragons"]
         headers = [c.value for c in ws[1]]
@@ -305,19 +308,18 @@ class PlayerDatabaseTests(unittest.TestCase):
                          [*db.ALL_ATTRS, *db.HIDDEN_ATTRS])
         wb.close()
 
-    def test_spreadsheet_rpm_includes_teammates_dropped_by_triage(self):
+    def test_spreadsheet_calibrates_only_players_kept_by_current_minutes(self):
+        from test_proa_rating_model import player, result
         players = [
-            {"proa_id": pid, "first_name": "Test", "last_name": str(pid),
-             "birth_year": born, "birth_month": 1, "birth_day": 1,
-             "history": {"seasons": {"2026_2027": {"totals": {"GP": 10, "PM": pm}}}}}
-            for pid, pm, born in ((1, 30, 1990), (2, -10, 1990), (3, 100, 2007))
+            {**player(pid, mpg=mpg), "first_name": "Test", "last_name": str(pid)}
+            for pid, mpg in ((1, 20), (2, 30), (3, 0))
         ]
-        with patch.object(scraper, "build_ratings", wraps=scraper.build_ratings) as build, \
-                contextlib.redirect_stdout(io.StringIO()):
-            scraper.write_excel({435: players}, self.root / "rpm.xlsx", db.SHEET_COLUMNS,
-                                max_players=2, overrides={}, rating_year=2026)
-        self.assertEqual([call.args[0].relative_plus_minus for call in build.call_args_list],
-                         [-1.5, -7.5])
+        with contextlib.redirect_stdout(io.StringIO()):
+            report = scraper.write_excel({435: players}, self.root / "ratings.xlsx", db.SHEET_COLUMNS,
+                                         max_players=2, overrides={1: {"Dunk": 99}}, rating_year=2026,
+                                         team_results={435: result(8, 3)})
+        self.assertEqual(set(report["player_ratings"]), {"1", "2"})
+        self.assertAlmostEqual(report["teams"]["435"]["average"], 80, delta=.1)
 
     def test_nat_is_parsed_next_to_pos_and_populates_college(self):
         html = """<table><tr><th>#</th><th>Vorname</th><th>Nachname</th><th>Geb</th>
@@ -332,8 +334,11 @@ class PlayerDatabaseTests(unittest.TestCase):
             '<span class="flag-icon flag-icon-us"></span>', "")
         self.assertEqual(scraper.parse_kader_page(text_html)[0]["nationality"], "DE")
         output = self.root / "nat.xlsx"
+        players[0]["history"] = {"seasons": {}, "checked_seasons": ["2026_2027"]}
         with contextlib.redirect_stdout(io.StringIO()):
-            scraper.write_excel({435: players}, output, db.SHEET_COLUMNS, headshot_map={123: 9000}, overrides={})
+            scraper.write_excel({435: players}, output, db.SHEET_COLUMNS, headshot_map={123: 9000},
+                                overrides={}, rating_year=2026, team_results={435: {"wins": 0, "losses": 0,
+                                                                 "points_for": 0, "points_against": 0}})
         wb = openpyxl.load_workbook(output)
         ws = wb["Dragons"]
         row = dict(zip([c.value for c in ws[1]], next(ws.iter_rows(min_row=2, values_only=True))))
@@ -563,7 +568,7 @@ class PlayerDatabaseTests(unittest.TestCase):
             self.assertEqual(db.refresh_hidden_attributes(wb, rosters, 2026), 1)
             db.apply_overrides(wb, {123: {"Emotion": 15, "Consistency": 99, "Standing Dunk": 0}})
             db.apply_overrides(wb, {123: {"Emotion": 15, "Consistency": 99, "Standing Dunk": 0}})
-            rng.assert_called_once_with(0, 5)
+            rng.assert_not_called()
         after = dict(zip([c.value for c in ws[1]], next(ws.iter_rows(min_row=2, values_only=True))))
         for name, value in before.items():
             if name not in db.HIDDEN_ATTRS:

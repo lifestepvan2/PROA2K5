@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import scrape as scraper
-from season_stats import COUNT_KEYS, available_seasons, history_stats, parse_season_totals, player_history, pool_seasons, team_relative_plus_minus
+from season_stats import COUNT_KEYS, available_seasons, history_stats, parse_season_totals, parse_team_results, player_history, pool_seasons, team_relative_plus_minus
 
 
 def table(games=10, points=30, league="ProA", team=True, fouls=True, pm=None):
@@ -29,6 +29,26 @@ def selector(*years, selected=None):
 
 
 class SeasonStatsTests(unittest.TestCase):
+    def test_team_results_exclude_cup_and_pending_fixtures(self):
+        def row(values, tag="td"):
+            return "<tr>" + "".join(f"<{tag}>{v}</{tag}>" for v in values) + "</tr>"
+        html = ("<table>" + row(["", "G", "2P-A-R", "P"], "th")
+                + row(["Example", "2", "", "160"]) + row(["Gegner", "2", "", "150"]) + "</table>"
+                + "<table>" + row(["", "Spieltag", "Datum", "Uhrzeit", "Heim", "Gast", "Ergebnis"], "th")
+                + row(["Runde HR", "", "", "", "Heim Example", "Gast Other", "Ergebnis 90:70"])
+                + row(["Runde HR", "", "", "", "Heim Other", "Gast Example", "Ergebnis 80:70"])
+                + row(["Runde BBLP", "", "", "", "Heim Example", "Gast Other", "Ergebnis 10:99"])
+                + row(["Runde HR", "", "", "", "Heim Example", "Gast Other", "Ergebnis --:--"])
+                + "</table>")
+        self.assertEqual(parse_team_results(html),
+                         {"wins": 1, "losses": 1, "points_for": 160, "points_against": 150})
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            parse_team_results(html.replace("90:70", "91:70"))
+        with self.assertRaisesRegex(ValueError, "no regular-season"):
+            parse_team_results("<html></html>")
+        with self.assertRaisesRegex(ValueError, "invalid regular-season"):
+            parse_team_results(html.replace("90:70", "unfinished"))
+
     def test_relative_pm_uses_current_season_and_unweighted_other_teammates(self):
         players = []
         for pid, games, pm in ((1, 10, 30), (2, 20, -20), (3, 10, 50),
@@ -195,9 +215,9 @@ class SeasonStatsTests(unittest.TestCase):
 
     def test_roster_triage_drops_fewest_current_minutes_then_youngest(self):
         def player(pid, sec, born, prior=0):
-            seasons = {"2025_2026": {"SEC": prior}}
+            seasons = {"2025_2026": {"totals": {"SEC": prior}}}
             if sec is not None:
-                seasons["2026_2027"] = {"SEC": sec}
+                seasons["2026_2027"] = {"totals": {"SEC": sec}}
             return {"proa_id": pid, "history_anchor": 2026, "history": {"seasons": seasons},
                     "birth_year": born[0], "birth_month": born[1], "birth_day": born[2]}
 
@@ -213,6 +233,19 @@ class SeasonStatsTests(unittest.TestCase):
         self.assertEqual([p["proa_id"] for p in dropped], [3, 5, 2])
         self.assertEqual([p["proa_id"] for p in kept], [1, 4, 6])
         self.assertEqual(scraper.triage_roster(players, 6), (players, []))
+
+    def test_triage_uses_requested_year_not_cached_anchor(self):
+        players = [
+            {"proa_id": 1, "history_anchor": 2026, "history": {"seasons": {
+                "2026_2027": {"totals": {"SEC": 600}},
+                "2027_2028": {"totals": {"SEC": 0}}}}},
+            {"proa_id": 2, "history_anchor": 2026, "history": {"seasons": {
+                "2026_2027": {"totals": {"SEC": 0}},
+                "2027_2028": {"totals": {"SEC": 600}}}}},
+        ]
+        kept, dropped = scraper.triage_roster(players, 1, year=2027)
+        self.assertEqual([p["proa_id"] for p in kept], [2])
+        self.assertEqual([p["proa_id"] for p in dropped], [1])
 
 
 if __name__ == "__main__":

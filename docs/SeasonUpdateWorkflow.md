@@ -70,75 +70,83 @@ iteration, not the unavoidable ISO copy/hash work.
 
 ### Stats-driven rating balance
 
-The universal MPG quality bonus is replaced by a signed plus/minus adjustment:
-`clamp(round(32 * PM_per_game / max(MPG, 10)), -3, 10)` across the 19 visible
-attributes. PM totals are pooled with the existing recency weights, but each
-season with **fewer than 10 games** is excluded entirely from this adjustment.
-The denominator uses MPG from the same eligible seasons; discarded seasons
-cannot affect it. Seasons without published PM or with **exactly zero total PM**
-are also excluded, since historical pages commonly use zero for unavailable
-data. This intentionally excludes genuine zero-PM seasons too; nonzero seasons
-that cancel to zero after pooling remain eligible. With no
-eligible seasons the PM adjustment is neutral, not a restored MPG bonus.
-Other statistics still use their existing season weights and small-sample rules.
-Scoring bonuses, hidden-rating rules and final Overall balancing are unchanged.
+Ratings are now **OVR-first**, using only the requested season for player
+quality and skill inputs. Multi-season histories, pooled stats and signed PM
+remain available for the site and diagnostics, but historical PM, RPM and the
+old `80.25 + 1.8 * (OVR - 86)` quality curve no longer drive ratings.
 
-A second, current-season-only adjustment compares each eligible player's PM/game
-to the **unweighted mean PM/game of the other eligible current teammates**.
-Both player and teammates must have at least 10 games and nonzero season PM.
-The comparison uses all current roster members before the 17-player triage,
-without reconstructing transfer history. Missing player data or no eligible
-teammates makes this adjustment neutral.
+The stages are intentionally separate:
 
-`RPM = player PM/game - mean(other teammates' PM/game)`. Round RPM and cap it
-at **-1 to +7**, then apply a position-specific share to each visible attribute:
-`round(capped_RPM * max(OVR_weight, 0) / highest_positive_OVR_weight)`.
-Weights come from the fitted Overall model for the player's position; zero
-and negative weights receive no adjustment. This runs after the original PM
-and scoring step, before the remaining stat rules and final quality balance.
-The original PM cap remains **-3 to +10**.
+1. **Membership:** keep up to 17 players, dropping the fewest current-season
+   seconds first, then the youngest on ties. Seconds are read from
+   `history.seasons[season].totals.SEC`. Calibration uses the retained roster.
+2. **Team strength:** parse completed regular-season (`HR`) fixtures from the
+   cached team pages. Cup games and pending results are excluded, and game
+   counts and points must match the published team totals. Rank by win
+   percentage, then point margin per game; exact ties share an average rank.
+   This is a strength ranking, not a reconstruction of official head-to-head
+   tiebreakers. Team-average targets range from **85 to 75**. Before 11 games,
+   the team effect shrinks toward 80; a single-team export targets 80.
+3. **Individual targets:** the score is
+   `0.5 * adjusted_MPG + 2 * production`.
+   With `r = games / (games + 3)`, adjusted MPG is
+   `r * MPG + (1-r) * min(MPG, 8)`.
+   Production starts with
+   `PTS + REB + AST + STL + BLK - missed_FG - missed_FT - TO`,
+   normalized to 20 minutes with a denominator of at least 10 minutes per game.
+   Its within-position z-score uses players with at least 100 minutes,
+   is capped at +/-2, and shrinks by `minutes / (minutes + 200)`.
+   A position without a reference sample receives neutral production.
+   A common bounded offset makes each team's target average match its anchor.
+4. **Player limits:** targets stay below 94, with a 65 floor and a 70 floor for
+   players at **15+ current MPG** (a 0.1-point margin avoids rounding below
+   those floors). Under-22 players at <=5 MPG cannot exceed a target of 70;
+   their ceiling rises one point per additional MPG. Infeasible team budgets
+   are reported as errors rather than overriding these protections.
+5. **Attributes:** existing positional, individual-stat, height, weight and age
+   rules establish skill shape. The attribute fitter preserves **3pt Shot and
+   Free Throws**, fits the other real attributes to within 0.1 predicted OVR,
+   retains playability floors, and synchronizes hidden Fastbreak with Speed.
+   Neither fitted OVR coefficients nor workbook display formulas are changed.
+   Emotion is deterministic from ProA ID, so identical inputs regenerate
+   identical ratings.
 
-Removing the former always-positive MPG lift substantially lowers ratings:
-before excluding zero-PM seasons or adding RPM, an offline check of 274 cached players produced mean predicted Overall **69.39**
-and maximum **88.62**, before roster triage and permanent overrides. The existing
-final quality curve has not been recalibrated to offset that reduction.
+Tune the named constants at the top of `scripts/proa_rating_model.py`, not
+`data/overall_model.json`. Attribute shape and fitting are in
+`scripts/proa_attr_model.py`. The calibrator does not allocate fixed positional
+quotas or identify individual players by name.
 
-Existing cached HTML contains PM and is reparsed on regeneration; no forced
-online refresh is needed. Close Excel, then run
-`python scrape.py --season 2026_2027 --no-portraits` followed by `python build.py`.
-Missing cache entries may still be downloaded. Regeneration replaces generated
-workbook ratings and reapplies permanent overrides.
+**Validation runs on generated attributes before manual overrides.** It checks
+65..95 bounds, at most 15 players strictly above 90, rotation and youth limits,
+and team calibration. For league exports (six or more teams), it also checks a
+79..81 median and positional means within two points. Once all teams have 11+
+games, the top two MPG players on each top-third team must reach 85.
+A team without anyone above 80 produces a warning (the soft requirement).
+Hard failures abort publication with an explicit calibration error. Future
+rosters that fail these checks need reviewed tuning, not hidden fallback ratings.
 
-The stats model now balances **actual player attributes**, rather than changing
-the fitted Overall predictor or the workbook's display formula. The existing
-position, scoring, shooting, physical and age rules still establish each
-player's strengths. A final step uses the fitted Overall to choose an integer
-shift across the 19 visible attributes, retains positional playability floors,
-and updates hidden `Fastbreak` to match adjusted Speed. Other generated hidden
-fields are unchanged.
+Regenerate from cached HTML without forcing new downloads:
 
-The fixed quality curve expands the lower/middle tiers and softly compresses
-the elite tail. It is calibrated from the pooled rating inputs, not ranked
-player quotas: future seasons can legitimately have a different number of
-90+ players. Under-22 players at five or fewer pooled MPG receive a playable
-developmental baseline; their generated Overall stays around 70–75, even with
-small-sample shooting outliers. Above five MPG, the developmental ceiling
-relaxes gradually. Age uses the requested season's start year.
+```powershell
+python scrape.py --season 2026_2027 --no-portraits --rating-report cache\rating_report.json
+python build.py
+```
 
-Before the PM change, a 252-player workbook was refreshed offline from the enriched cache,
-without changing membership, identity, non-rating fields or permanent overrides:
+Close Excel first. Missing cache entries may still download; `--no-stats` is
+not compatible with OVR-first generation. An alternate positional output path
+can be supplied to `scrape.py` to preview without replacing the main workbook.
+The optional JSON report contains unoverridden target and predicted OVRs,
+current MPG, position means, team records/averages, and acceptance results.
+Permanent overrides apply afterward and may intentionally violate those bands.
+Ordinary builds consume existing workbook values and **do not regenerate ratings**.
+All OVR values are fitted predictions; in-game verification is still required.
 
-- Mean predicted Overall: **86.16 -> 80.79** (about -5.37).
-- Rounded 90+ players: **69 -> 11**; highest prediction **93.83**.
-- Overall standard deviation: **5.79 -> 6.46** (about 11% wider).
-- All 19 under-22 players at <=5 MPG: rounded **70–75** after current overrides.
-
-Those historical figures are not a calibration of the new PM adjustment.
-These are fitted predictions, not a new in-game calibration or a hardware test.
-`scrape.py` automatically uses the revised model on future regeneration.
-Ordinary builds consume existing workbook values and **do not apply another
-rating reduction**. Persistent rating overrides still apply after generation
-and may intentionally move a player outside the model's bands.
+The 2026/27 cached-roster acceptance run, with corrected minutes-based triage and
+no overrides, generated 264 players: median **80.59**, range **68.26..94.01**,
+and **15 above 90**. Position means span **79.37..80.38**. All 18 teams have
+someone above 80; the strongest and weakest team averages are **85.00 / 75.01**.
+Alston is **89.57**, and Ikejiaku **71.76**. These are a validation snapshot,
+not per-player targets or hardcoded exceptions.
 
 ### Created-player hair and completion status
 

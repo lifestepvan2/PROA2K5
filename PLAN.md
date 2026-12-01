@@ -27,6 +27,9 @@ The checklist below contains historical research and may describe superseded app
       into roughly 50-99 (or 55-99) instead of clipping. Check `rating_map_2k5.py`.
 - [x] Skill/attribute estimation now outputs the 19 2K5 attributes directly (`proa_attr_model.py`);
       `proa_scraped.xlsx` holds those 19 columns (migrated one-time, hand edits kept)
+- [x] OVR-first roster calibration: current-season role/production and regular-season team strength,
+      positional/physical skill shapes, protected shooting, and pre-override acceptance validation
+      (`scripts/proa_rating_model.py`; details in `docs/SeasonUpdateWorkflow.md`).
 - [x] **Decode the hidden/unknown player record bytes using the NBA default export.** Data:
       `data/nba_defaults/players_unknown.csv` (792 records, 575 on teams, 51 non-constant unknown byte columns
       `uXX` next to name, team, birthday, jersey, position, height, weight, years pro) and `teams_unknown.csv`,
