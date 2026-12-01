@@ -188,6 +188,14 @@ small position edit is structurally possible, **not** that it looks right
 or animates correctly in game. Duplicate seam vertices, normals, animation
 transforms and larger or topology-changing edits remain unresolved.
 
+The surface decoder can also trace each output vertex to its original
+VIF position payload offset, following previous-batch copies. A read-only
+census checked all 479 inventoried high faces and 27 individual low faces:
+all 1,101,859 decoded slots matched their source bytes; 516,539 slots reused
+an earlier source position. This identifies where a position edit must be
+made without rebuilding copy lists. It does not interpret the associated
+transform/animation metadata or prove runtime behavior.
+
 ## Offline head preview
 
 The experimental viewer requires Python and the project's existing Pillow and

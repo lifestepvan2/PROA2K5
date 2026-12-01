@@ -11,7 +11,7 @@ from texture_catalogue import object_name, relative, text
 from vc_lz import decode
 
 
-def vif_commands(stream: bytes):
+def vif_commands_at(stream: bytes):
     if len(stream) < 8:
         raise ValueError("Truncated DMA tag")
     tag, address = struct.unpack_from("<II", stream)
@@ -47,10 +47,15 @@ def vif_commands(stream: bytes):
             raise ValueError(f"Unsupported VIF command {op:#x} at {start:#x}")
         if offset + length > len(stream):
             raise ValueError(f"Truncated VIF command at {start:#x}")
-        yield op, count, immediate, stream[offset:offset + length]
+        yield op, count, immediate, stream[offset:offset + length], offset
         offset = (offset + length + 3) & ~3
     if offset != len(stream):
         raise ValueError("Trailing partial VIF command")
+
+
+def vif_commands(stream: bytes):
+    for op, count, immediate, payload, _ in vif_commands_at(stream):
+        yield op, count, immediate, payload
 
 
 def vertex_points(stream: bytes) -> list[tuple[int, int, int]]:

@@ -135,6 +135,12 @@ class CreatedHairInspectionTests(unittest.TestCase):
         vertices, faces = surfaces.vertex_surface(payload)
         self.assertEqual([v[0] for v in vertices], [1, 2, 3, 4, 5, 6, 1, 2])
         self.assertEqual(faces, [(2, 3, 4), (6, 5, 7)])
+        points, uvs, triangles, sources = surfaces.textured_surface_sources(payload)
+        self.assertEqual((points, triangles), (vertices, faces))
+        self.assertEqual(sources[0], sources[6])
+        self.assertEqual(sources[1], sources[7])
+        for point, source in zip(points, sources):
+            self.assertEqual(struct.unpack_from("<3H", payload, source), point)
 
     def test_surface_rejects_missing_vertex(self):
         words = [1, 0, 0, 0, 0x8002, 0x293, 0x12a, 0, 0xa2, 0x12a, 1, 0]

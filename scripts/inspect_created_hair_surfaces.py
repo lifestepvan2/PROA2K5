@@ -6,18 +6,26 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from inspect_created_hair import scene_points, vif_commands
+from inspect_created_hair import scene_points, vif_commands_at
 from player_texture_iso import read_archive, read_asset
 
 
 def textured_surface(stream: bytes) -> tuple[
         list[tuple[int, int, int]], list[tuple[int, int]], list[tuple[int, int, int]]]:
+    vertices, uvs, faces, _ = textured_surface_sources(stream)
+    return vertices, uvs, faces
+
+
+def textured_surface_sources(stream: bytes) -> tuple[
+        list[tuple[int, int, int]], list[tuple[int, int]],
+        list[tuple[int, int, int]], list[int]]:
     memory = {}
     group = None
     vertices = []
     uvs = []
     faces = []
-    for op, count, immediate, payload in vif_commands(stream):
+    sources = []
+    for op, count, immediate, payload, payload_offset in vif_commands_at(stream):
         if op == 0x6d and immediate in (0x4127, 0x41dd):
             if group is not None:
                 raise ValueError("Unfinished surface batch")
@@ -43,12 +51,13 @@ def textured_surface(stream: bytes) -> tuple[
                     or group["positions"] is not None):
                 raise ValueError("Unexpected surface vertex layout")
             group["positions"] = list(struct.iter_unpack("<4H", payload))
+            group["position_offset"] = payload_offset
         elif group is not None and op in (0x14, 0x17):
             header, refs = group["header"], group["references"]
             if group["positions"] is None:
                 raise ValueError("Surface batch has no positions")
-            for (x, y, z, address), uv in zip(group["positions"], group["uvs"]):
-                memory[address] = ((x, y, z), uv)
+            for index, ((x, y, z, address), uv) in enumerate(zip(group["positions"], group["uvs"])):
+                memory[address] = ((x, y, z), uv, group["position_offset"] + 8 * index)
             copies = header[1] + header[2]
             if len(refs) != 4 * (copies + header[3]):
                 raise ValueError("Invalid surface batch metadata length")
@@ -65,8 +74,9 @@ def textured_surface(stream: bytes) -> tuple[
             except KeyError as exc:
                 raise ValueError(f"Surface references missing VU vertex {exc.args[0]:#x}") from exc
             base = len(vertices)
-            vertices.extend(position for position, _ in packet)
-            uvs.extend(uv for _, uv in packet)
+            vertices.extend(position for position, _, _ in packet)
+            uvs.extend(uv for _, uv, _ in packet)
+            sources.extend(source for _, _, source in packet)
             for i in range(2, size):
                 address = start + i * 3
                 if address in marks or address - 3 in marks:
@@ -76,7 +86,7 @@ def textured_surface(stream: bytes) -> tuple[
             group = None
     if group is not None or not vertices:
         raise ValueError("Unfinished or empty surface stream")
-    return vertices, uvs, faces
+    return vertices, uvs, faces, sources
 
 
 def vertex_surface(stream: bytes) -> tuple[list[tuple[int, int, int]], list[tuple[int, int, int]]]:
