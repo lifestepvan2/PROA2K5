@@ -138,6 +138,16 @@ Keeping the generic low head is also an option for an initial texture-only
 or high-mesh experiment, with an expected identity/silhouette change at
 the transition.
 
+Raw face-stream coordinates reinforce why directly copying a high-head
+displacement into the shared low head is unsafe. For PID 754, high-face
+X/Y bounds are 23901..41678 / 25485..49150, while the shared low face
+uses 29375..36183 / 39994..48629. PID 5's individual low head has
+different bounds again (23100..42491 / 24356..49150). These are packed
+local coordinates, not proven world-space positions: transforms may
+account for much of the difference. A low-head deformation needs a
+validated mapping through the actual transforms, not just identical XYZ
+deltas or independently normalized preview meshes.
+
 ## UVs and vertex streams
 
 The `face` atlas is not a portrait: it contains a frontal face, a side
@@ -239,6 +249,8 @@ The exporter reads the ISO but never edits it. `--side a` selects away.
 The viewer embeds its assets and works offline; the directory also contains
 `high.obj`, `low.obj`, `materials.mtl` and texture PNGs for visualization
 and mesh editing in Blender. OBJ geometry is **not** a native round trip.
+High and low scenes are normalized independently for viewing; toggling
+between them does not validate their relative scale, position or transition.
 
 To see manual artwork, add `--workspace texture_workspace_ISO`. It resolves
 the current face, neck and, where used, hair masters by their stable IDs,
