@@ -222,6 +222,11 @@ fresh positions, of which 250,864 have one or two blend records; all
 decoded skeleton: actual bone identities, transforms, facial expressions,
 and in-game animation correctness remain unverified. In particular, changing
 rest positions may cause skinning artifacts even if every binding is intact.
+The experimental deformation report counts changed position sources by
+blend-record count and lists their primary matrix addresses; these are
+diagnostics, not decoded bone names or an animation test. In the Bretzel
+probe, 432 of 700 changed sources have at least one blend record, spread
+over 170 distinct binding signatures.
 
 The experimental `native_face_geometry.py` API edits those position bytes
 only, rejects conflicting values for copied output slots, and verifies that

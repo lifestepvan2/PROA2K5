@@ -12,6 +12,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import deform_player_face as deform
 from test_texture_catalogue import texture
+from test_face_transform_metadata import blended_batch
 
 
 def controls():
@@ -120,6 +121,17 @@ class FaceDeformationTests(unittest.TestCase):
                 deform.embed_face(b"before", master)
             with self.assertRaisesRegex(ValueError, "RGBA"):
                 deform.embed_face(b"before", master.convert("RGB"))
+
+    def test_changed_binding_summary_counts_unique_sources(self):
+        stream = blended_batch()
+        positions, _, _, _ = deform.textured_surface_sources(stream)
+        positions[0] = (positions[0][0] + 1, *positions[0][1:])
+        summary = deform.changed_bindings(stream, positions)
+        self.assertEqual(summary["changed_position_sources"], 1)
+        self.assertEqual(summary["sources_by_blend_count"], {"1": 1})
+        self.assertEqual(summary["primary_matrix_addresses"], [0x55])
+        with self.assertRaisesRegex(ValueError, "slot counts"):
+            deform.changed_bindings(stream, positions[:-1])
 
 
 if __name__ == "__main__":

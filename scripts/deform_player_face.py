@@ -1,5 +1,6 @@
 """Experimental 3DMM-to-donor position transfer for offline review only."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import struct
@@ -12,7 +13,9 @@ from scipy.interpolate import RBFInterpolator
 from scipy.ndimage import maximum_filter
 
 import face_embed
+import face_transform_metadata
 import fit_player_face as fit
+from inspect_created_hair_surfaces import textured_surface_sources
 import native_face_geometry as geometry
 import native_texture
 import player_texture_iso
@@ -158,6 +161,20 @@ def embed_face(asset: bytes, master: Image.Image) -> tuple[bytes, dict]:
     return patched, {"quality": quality, "storage": storage}
 
 
+def changed_bindings(stream: bytes, positions: list[tuple[int, int, int]]) -> dict:
+    original, _, _, sources = textured_surface_sources(stream)
+    if len(positions) != len(original):
+        raise ValueError("Position and binding slot counts differ")
+    bindings = face_transform_metadata.source_bindings(stream)
+    changed = {source: bindings[source] for source, before, after in zip(sources, original, positions)
+               if before != after}
+    blends = Counter(len(binding.blends) for binding in changed.values())
+    return {"changed_position_sources": len(changed),
+            "sources_by_blend_count": {str(count): blends[count] for count in sorted(blends)},
+            "distinct_bindings": len(set(changed.values())),
+            "primary_matrix_addresses": sorted({binding.matrix for binding in changed.values()})}
+
+
 def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path | None,
         *, embed_texture: bool = False) -> dict:
     if output.exists():
@@ -181,6 +198,12 @@ def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path |
     image, depth = fit.render_face(part, atlas)
     donor = landmark68(image)
     positions, detail = deform(part, depth, donor, model)
+    face_streams = [(start, size) for name, start, size in preview.scene_streams(scene, system)
+                    if name == "face"]
+    if len(face_streams) != 1:
+        raise ValueError("Expected one high-head face stream")
+    start, size = face_streams[0]
+    detail["transform_bindings"] = changed_bindings(scene[start:start + size], positions)
     patches = {side: geometry.replace_asset_positions(asset, "hihead", positions)
                for side, asset in assets.items()}
     if not all(report["changed"] for _, report in patches.values()):
