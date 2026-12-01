@@ -7,9 +7,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import deform_player_face as deform
+from test_texture_catalogue import texture
 
 
 def controls():
@@ -91,6 +93,33 @@ class FaceDeformationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Home and away"):
                     deform.run(iso, 754, root, root / "bfm", root / "output", None)
             self.assertFalse((root / "output").exists())
+
+    def test_face_embedding_preserves_alpha_and_reads_back(self):
+        data, system, video = texture(19, 256, 256)
+        original = deform.native_texture.display(
+            deform.texture_images(data, system, video, 48, [48])[0][0])
+        master = original.copy()
+        master.putpixel((0, 0), (100, 120, 140, original.getpixel((0, 0))[3]))
+        encoded = {}
+
+        def resource(asset, _name):
+            return 0, b"", data if asset == b"before" else encoded["decoded"], system, 0
+
+        def replace(asset, name, pixels, *, repack_archive):
+            self.assertEqual((asset, name, repack_archive), (b"before", "face", True))
+            encoded["decoded"] = data[:system] + pixels
+            return b"after", {"changed": True}
+
+        with patch.object(deform.player_texture_iso, "texture_resource", side_effect=resource), \
+             patch.object(deform.player_texture_iso, "replace_video", side_effect=replace):
+            patched, report = deform.embed_face(b"before", master)
+            self.assertEqual(patched, b"after")
+            self.assertEqual(report["quality"]["alpha_max_error_ps2"], 0)
+            master.putalpha(Image.new("L", master.size, 0))
+            with self.assertRaisesRegex(ValueError, "alpha differs"):
+                deform.embed_face(b"before", master)
+            with self.assertRaisesRegex(ValueError, "RGBA"):
+                deform.embed_face(b"before", master.convert("RGB"))
 
 
 if __name__ == "__main__":

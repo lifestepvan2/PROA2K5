@@ -427,9 +427,15 @@ python scripts\deform_player_face.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (E
 ```
 
 The output is **standalone experimental home and away packages** and a home
-browser preview. The tool refuses mismatched original high-head scenes;
-`--face` supplies a previously fitted atlas only to the preview, not to the
-package. For a Bretzel/PID-754 probe, 1,259 output slots changed and maximum
+browser preview. The tool refuses mismatched original high-head scenes.
+`--face` normally supplies a previously fitted atlas only to the preview.
+Add `--embed-face` to encode it into both experimental packages and preview
+the resulting encoded home texture. The atlas must match each package's
+dimensions and alpha exactly. Encoding preserves zero-alpha RGB where
+possible, reports quantization error, and checks decoded readback. This does
+not modify the ISO or workspace; skin-tone automation and workspace edits
+are not combined with this experiment and need an explicit precedence before
+any build integration. For a Bretzel/PID-754 probe, 1,259 output slots changed and maximum
 displacement was 1,248 native units (5.3% of the 23,665-unit face extent).
 The result was visually inspected in the offline viewer, not in the game.
 The low view remains the original fallback; separate eyes, normals,

@@ -7,14 +7,18 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from PIL import Image
 from scipy.interpolate import RBFInterpolator
 from scipy.ndimage import maximum_filter
 
 import face_embed
 import fit_player_face as fit
 import native_face_geometry as geometry
+import native_texture
+import player_texture_iso
 import preview_player_head as preview
 import reconstruct_player_face as reconstruction
+from texture_catalogue import relative, texture_images
 
 
 def reconstruction_landmarks(folder: Path, bfm_path: Path) -> np.ndarray:
@@ -135,11 +139,32 @@ def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
     }
 
 
-def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path | None) -> dict:
+def embed_face(asset: bytes, master: Image.Image) -> tuple[bytes, dict]:
+    _, _, original, system, _ = player_texture_iso.texture_resource(asset, "face")
+    video = len(original) - system
+    descriptor = relative(original, 20, system)
+    original_image = native_texture.display(texture_images(original, system, video, descriptor, [descriptor])[0][0])
+    if master.mode != "RGBA" or master.size != original_image.size:
+        raise ValueError("Face atlas must be RGBA and match the original dimensions")
+    if master.getchannel("A").tobytes() != original_image.getchannel("A").tobytes():
+        raise ValueError("Face atlas alpha differs from this player package")
+    encoded, quality, _ = native_texture.encode(
+        original, system, video, descriptor, [descriptor], master, preserve_transparent_rgb=True)
+    patched, storage = player_texture_iso.replace_video(
+        asset, "face", encoded[system:], repack_archive=True)
+    if player_texture_iso.texture_resource(patched, "face")[2] != encoded:
+        raise ValueError("Embedded face texture failed decoded readback")
+    return patched, {"quality": quality, "storage": storage}
+
+
+def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path | None,
+        *, embed_texture: bool = False) -> dict:
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     if not 0 <= pid <= 65535:
         raise ValueError("PID must be in 0..65535")
+    if embed_texture and face is None:
+        raise ValueError("Embedding a texture requires a face atlas")
     model = reconstruction_landmarks(folder, bfm)
     with iso.open("rb") as stream:
         entries = preview.read_archive(stream, verify_hash=False)
@@ -159,6 +184,13 @@ def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path |
                for side, asset in assets.items()}
     if not all(report["changed"] for _, report in patches.values()):
         raise ValueError("The estimated deformation did not change the donor mesh")
+    texture_reports = {}
+    if embed_texture:
+        with Image.open(face) as file:
+            master = file.copy()
+        for side, (asset, patch) in patches.items():
+            patched, texture_reports[side] = embed_face(asset, master)
+            patches[side] = (patched, patch)
     output.mkdir(parents=True)
     asset_reports = {}
     for side, asset in assets.items():
@@ -168,8 +200,11 @@ def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path |
         asset_reports[name] = {"input_sha256": hashlib.sha256(asset).hexdigest(),
                                "output_sha256": hashlib.sha256(modified).hexdigest(),
                                "native_patch": patch}
+        if embed_texture:
+            asset_reports[name]["face_texture"] = texture_reports[side]
     home_path = output / preview.player_asset_name(pid, "h")
-    preview.export(iso, pid, "h", output / "preview", asset=home_path, face_override=face)
+    preview.export(iso, pid, "h", output / "preview", asset=home_path,
+                   face_override=None if embed_texture else face)
     report = {"pid": pid, "assets": asset_reports, "reconstruction": str(folder.resolve()),
               "deformation": detail,
               "limitations": ["Offline preview only; not validated or installed in game.",
@@ -187,9 +222,11 @@ def main() -> None:
     parser.add_argument("--bfm", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--face", type=Path, help="Fitted face atlas for preview")
+    parser.add_argument("--embed-face", action="store_true", help="Also encode the atlas into both experimental packages")
     args = parser.parse_args()
     try:
-        report = run(args.iso_source, args.pid, args.reconstruction, args.bfm, args.out, args.face)
+        report = run(args.iso_source, args.pid, args.reconstruction, args.bfm, args.out, args.face,
+                     embed_texture=args.embed_face)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'preview' / 'index.html'}")
     except (OSError, ValueError, KeyError, struct.error) as error:
