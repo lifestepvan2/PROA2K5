@@ -392,6 +392,34 @@ Blender with its adjacent material and image. `report.json` records input and
 model hashes, bounding box, and mesh counts. This experiment does not modify
 the ISO, any roster, player assets or texture workspace.
 
+### Transferring reconstructed shape to donor topology
+
+`deform_player_face.py` takes a freshly generated, fingerprinted 3DDFA
+reconstruction and aligns its 68 landmark coordinates to an automatically
+detected donor-head rendering. A regularized smooth displacement moves the
+visible native high-face vertices toward the model's landmark positions and
+estimated depths, fading outside the landmark hull and leaving hidden vertices
+untouched. Output slots that reuse a VIF source must agree; the original
+topology, UVs and other VIF bytes remain intact. The upstream 3DMM keypoint
+table contains one landmark whose Z references a different vertex than X/Y;
+the importer preserves its actual component indices rather than assuming
+each triplet belongs to one vertex.
+
+```powershell
+python scripts\deform_player_face.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (Europe).iso" --pid 754 --reconstruction C:\Temp\bretzel-3ddfa --bfm C:\Models\3ddfa\bfm_noneck_v3.pkl --face C:\Temp\bretzel-face\fitted_face.png --out C:\Temp\bretzel-donor-mesh
+```
+
+The output is a **standalone experimental home package** and browser preview;
+`--face` supplies a previously fitted atlas only to the preview, not to the
+package. For a Bretzel/PID-754 probe, 1,259 output slots changed and maximum
+displacement was 1,248 native units (5.3% of the 23,665-unit face extent).
+The result was visually inspected in the offline viewer, not in the game.
+The low view remains the original fallback; away, separate eyes, normals,
+hair/scalp, neck and animation were not adapted. Eye, mouth and landmark
+correspondence and the assumed local-space depth scale remain approximations.
+No quality threshold, production installation or animation compatibility is
+established by successful serialization.
+
 ## Candidate pipeline and gates
 
 1. **Texture-only baseline.** Edit the existing model-local face masters

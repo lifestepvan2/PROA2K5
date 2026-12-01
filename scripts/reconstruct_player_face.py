@@ -146,6 +146,7 @@ def run(portrait_path: Path, output: Path, onnx_path: Path, bfm_path: Path,
     photo.save(output / "face.png")
     (output / "materials.mtl").write_text("newmtl face\nKd 1 1 1\nmap_Kd face.png\n", encoding="ascii")
     preview.write_obj(output, "face", [mesh])
+    report["mesh_sha256"] = hashlib.sha256((output / "face.obj").read_bytes()).hexdigest()
     (output / "index.html").write_text(html, encoding="utf-8")
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
