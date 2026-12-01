@@ -1,8 +1,8 @@
 {
   "players": 264,
-  "used_bytes": 124952,
+  "used_bytes": 125184,
   "capacity_bytes": 175184,
-  "free_bytes": 50232,
+  "free_bytes": 50000,
   "season": "2026_2027",
   "label_anchor": 2026,
   "requires_iso_year_patch": true

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NBA 2K5 head preview</title>
+<style>
+body { margin: 0; background: #171b22; color: #eceff4; font: 15px system-ui, sans-serif; }
+main { max-width: 1000px; margin: auto; padding: 1rem; }
+.bar { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin: .7rem 0; }
+select, button { font: inherit; padding: .3rem; }
+canvas { width: 100%; height: min(65vh, 650px); background: #292e37; touch-action: none; display: block; }
+p { line-height: 1.4; }
+#error { color: #ff9a94; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+<h1>NBA 2K5 head preview</h1>
+<p id="provenance"></p>
+<div class="bar">
+<label id="lod-control">Detail <select id="lod"><option value="high">High</option><option value="low">Low</option></select></label>
+<label id="uv-control">Non-face UV interpretation <select id="uv"><option value="normalized">Normalized (default)</option><option value="texels">Texel-based (experimental)</option></select></label>
+<button id="reset">Reset view</button>
+<span>Drag to rotate; scroll to zoom.</span>
+</div>
+<canvas id="canvas" aria-label="Interactive static head preview"></canvas>
+<p id="error" role="alert"></p>
+<p id="limitations">Approximate, static unskinned geometry; no facial animation, game lighting, headband, or
+roster-driven created-player appearance. Face and neck are opaque; hair alpha is approximate.
+UV wrapping and non-face UV scaling are unverified. Low detail uses the player's own scene
+when present, otherwise the shared low-head scene. High and low views are framed independently.</p>
+<p id="export-note">Texture edits are quantized on export when a workspace is selected. Export again to refresh.
+OBJ files are for visualization/editing in Blender, not native mesh re-import.</p>
+</main>
+<script>
+"use strict";
+const data = __HEAD_DATA__;
+if (data.kind === "reconstruction") {
+  document.title = "Single-photo 3D face reconstruction";
+  document.querySelector("h1").textContent = document.title;
+  document.getElementById("provenance").textContent = `3DDFA_V2 · portrait: ${data.portrait}`;
+  document.getElementById("lod-control").hidden = true;
+  document.getElementById("uv-control").hidden = true;
+  document.getElementById("limitations").textContent =
+    "Experimental reconstructed face only: no scalp, hair, back of head, game animation or native integration. The photo is projected onto the mesh; hidden sides are unreliable.";
+  document.getElementById("export-note").textContent = "OBJ is for visualization, not native mesh re-import.";
+} else document.getElementById("provenance").textContent =
+  `PID ${data.pid} · ${data.asset} · package: ${data.package_source} · SHA-256: ${data.package_sha256} · ` +
+  `ISO: ${data.iso_source} · low source: ${data.low_source} · ` +
+  (Object.keys(data.masters).length ? `texture overrides: ${Object.values(data.masters).join(", ")}` : "textures from player package");
+const canvas = document.getElementById("canvas");
+const error = document.getElementById("error");
+try {
+  const gl = canvas.getContext("webgl", {antialias: true});
+  if (!gl) throw new Error("WebGL is unavailable in this browser.");
+  function shader(type, source) {
+    const result = gl.createShader(type);
+    gl.shaderSource(result, source);
+    gl.compileShader(result);
+    if (!gl.getShaderParameter(result, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(result));
+    return result;
+  }
+  const program = gl.createProgram();
+  gl.attachShader(program, shader(gl.VERTEX_SHADER, `
+    attribute vec3 position;
+    attribute vec2 uv;
+    uniform float yaw, pitch, zoom, aspect;
+    uniform vec2 uvScale;
+    varying vec2 texcoord;
+    void main() {
+      float cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch);
+      vec3 p = vec3(cy*position.x + sy*position.z, position.y, -sy*position.x + cy*position.z);
+      p = vec3(p.x, cp*p.y - sp*p.z, sp*p.y + cp*p.z);
+      gl_Position = vec4(p.x*zoom/aspect, p.y*zoom, -p.z*0.25, 1.0);
+      texcoord = uv * uvScale;
+    }`));
+  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `
+    precision mediump float;
+    uniform sampler2D image;
+    uniform bool hair;
+    varying vec2 texcoord;
+    void main() {
+      vec4 color = texture2D(image, texcoord);
+      if (hair && color.a < 0.02) discard;
+      gl_FragColor = vec4(color.rgb, hair ? color.a : 1.0);
+    }`));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const location = name => gl.getUniformLocation(program, name);
+  const position = gl.getAttribLocation(program, "position"), uv = gl.getAttribLocation(program, "uv");
+  const buffers = {};
+  for (const [lod, parts] of Object.entries(data.scenes)) {
+    buffers[lod] = parts.map(part => {
+      const vertices = [];
+      for (const triangle of part.triangles) for (const i of triangle)
+        vertices.push(...part.positions[i], ...part.uvs[i]);
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.STATIC_DRAW);
+      return {buffer, material: part.material, count: vertices.length / 5};
+    }).sort((a, b) => (a.material === "hair") - (b.material === "hair"));
+  }
+  const textures = {};
+  for (const [name, png] of Object.entries(data.images)) {
+    const image = new Image();
+    image.onload = () => {
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, data.kind === "reconstruction" ? gl.CLAMP_TO_EDGE : gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, data.kind === "reconstruction" ? gl.CLAMP_TO_EDGE : gl.REPEAT);
+      textures[name] = {texture, width: image.width, height: image.height};
+      draw();
+    };
+    image.onerror = () => { error.textContent = `Could not load embedded ${name} texture.`; };
+    image.src = "data:image/png;base64," + png;
+  }
+  let yaw = 0, pitch = 0, zoom = 0.85, drag = null;
+  const lod = document.getElementById("lod"), uvMode = document.getElementById("uv");
+  function draw() {
+    const ratio = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
+    const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0.16, 0.18, 0.22, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform1f(location("yaw"), yaw);
+    gl.uniform1f(location("pitch"), pitch);
+    gl.uniform1f(location("zoom"), zoom);
+    gl.uniform1f(location("aspect"), width / height);
+    gl.uniform1i(location("image"), 0);
+    for (const part of buffers[lod.value]) {
+      const texture = textures[part.material];
+      if (!texture) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, part.buffer);
+      gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 20, 0);
+      gl.enableVertexAttribArray(uv); gl.vertexAttribPointer(uv, 2, gl.FLOAT, false, 20, 12);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texture.texture);
+      gl.uniform1i(location("hair"), part.material === "hair");
+      const texels = uvMode.value === "texels" && part.material !== "face";
+      gl.uniform2f(location("uvScale"), texels ? 256 / texture.width : 1, texels ? 256 / texture.height : 1);
+      gl.drawArrays(gl.TRIANGLES, 0, part.count);
+    }
+  }
+  canvas.addEventListener("pointerdown", event => { drag = [event.clientX, event.clientY]; canvas.setPointerCapture(event.pointerId); });
+  canvas.addEventListener("pointermove", event => {
+    if (!drag) return;
+    yaw += (event.clientX - drag[0]) * .01;
+    pitch = Math.max(-1.5, Math.min(1.5, pitch + (event.clientY - drag[1]) * .01));
+    drag = [event.clientX, event.clientY]; draw();
+  });
+  canvas.addEventListener("pointerup", () => { drag = null; });
+  canvas.addEventListener("pointercancel", () => { drag = null; });
+  canvas.addEventListener("wheel", event => {
+    event.preventDefault(); zoom = Math.max(.25, Math.min(3, zoom * Math.exp(-event.deltaY * .001))); draw();
+  }, {passive: false});
+  lod.addEventListener("change", draw); uvMode.addEventListener("change", draw);
+  document.getElementById("reset").addEventListener("click", () => { yaw = 0; pitch = 0; zoom = .85; draw(); });
+  window.addEventListener("resize", draw);
+  draw();
+} catch (e) {
+  error.textContent = `Preview failed: ${e.message}`;
+}
+</script>
+</body>
+</html>

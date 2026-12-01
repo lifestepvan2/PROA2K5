@@ -16,7 +16,9 @@ from pathlib import Path
 
 import openpyxl
 
-from proa_attr_model import ALL_ATTRS, HIDDEN_ATTRS, hidden_ratings, league_defense_averages, player_context
+from proa_attr_model import (ALL_ATTRS, HIDDEN_ATTRS, PlayerContext, apply_physical_modifiers,
+                             apply_position_baseline, fit_overall_target, hidden_ratings,
+                             league_defense_averages, player_context)
 from rating_map_2k5 import HIDDEN_BOUNDS, HIDDEN_TIERS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -69,7 +71,11 @@ IDENTITY_COLS = [
 ]
 SHEET_COLUMNS = IDENTITY_COLS + list(ALL_ATTRS) + list(HIDDEN_ATTRS) + ["Headshot ID", "College", "Shooting Hand", "Skin Tone", *APPEARANCE_FIELDS, *ACCESSORY_FIELDS]
 PLAYER_COLUMNS = SHEET_COLUMNS + ["ProA ID"]
-OVERRIDE_COLUMNS = ["Team", "ProA ID", *(c for c in SHEET_COLUMNS)]
+OVERRIDE_COLUMNS = ["Team", "ProA ID", "Overall", *(c for c in SHEET_COLUMNS)]
+OVR_INPUT_SHEET = "_OVR_Inputs"
+OVR_INPUT_FIELDS = ("3pt Shot", "Free Throws", *(name for name in HIDDEN_ATTRS if name != "Fastbreak"))
+OVR_INPUT_HEADERS = ("ID", *(f"Base {name}" for name in OVR_INPUT_FIELDS),
+                     *(f"Applied {name}" for name in OVR_INPUT_FIELDS))
 TEXT_COLUMNS = {"First Name", "Last Name", "Position", "Secondary Position", "College"}
 CLEAR = "<CLEAR>"
 TRANSLIT = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
@@ -199,6 +205,7 @@ def field_value(column, value, *, clamp=False):
         "Jersey Number": (0, 99), "Birth Year": (1900, 2100), "Birth Month": (1, 12),
         "Birth Day": (1, 31), "Years Pro": (1, 127), "Height": (1.0, 2.7),
         "Weight": (30, 250), "Headshot ID": (0, 65535), "Shooting Hand": (0, 1), "Skin Tone": (0, 6),
+        "Overall": (25, 99),
         **dict.fromkeys(ALL_ATTRS, (25, 99)), **dict.fromkeys(LEGACY_ACCESSORY_NAMES, (0, 255)),
         **HIDDEN_BOUNDS,
         **{name: (0, maximum) for name, (_, maximum) in ACCESSORY_FIELDS.items()},
@@ -360,6 +367,22 @@ def load_overrides(path=OVERRIDES):
 
 def apply_overrides(workbook, overrides, *, blacklist=None):
     overrides = {pid: canonical_accessories(changes) for pid, changes in overrides.items()}
+    def input_value(name, value):
+        if name in HIDDEN_ATTRS and (value is None or value == ""):
+            return None
+        return field_value(name, value)
+
+    inputs = {}
+    if OVR_INPUT_SHEET in workbook:
+        cache = workbook[OVR_INPUT_SHEET]
+        if tuple(cell.value for cell in cache[1]) != OVR_INPUT_HEADERS:
+            raise ValueError(f"{OVR_INPUT_SHEET}: invalid baseline headers")
+        for values in cache.iter_rows(min_row=2, max_col=len(OVR_INPUT_HEADERS), values_only=True):
+            pid = player_id(values[0])
+            if pid in inputs:
+                raise ValueError(f"{OVR_INPUT_SHEET}: duplicate ProA ID {pid}")
+            inputs[pid] = tuple(input_value(name, value) for name, value in
+                                zip((*OVR_INPUT_FIELDS, *OVR_INPUT_FIELDS), values[1:]))
     seen, changes = set(), 0
     for ws in workbook:
         if ws.title.startswith("_"):
@@ -392,9 +415,43 @@ def apply_overrides(workbook, overrides, *, blacklist=None):
             if pid in seen:
                 raise ValueError(f"Workbook contains duplicate ProA ID {pid}")
             seen.add(pid)
-            for name, value in overrides.get(pid, {}).items():
+            manual = overrides.get(pid, {})
+            if "Overall" in manual:
+                target = field_value("Overall", manual["Overall"])
+                def effective(name):
+                    return field_value(name, manual.get(name, ws.cell(index, columns[name]).value))
+
+                ctx = PlayerContext(position=effective("Position"), height_m=effective("Height"),
+                                    weight_kg=effective("Weight"), proa_id=pid)
+                ratings = {}
+                apply_position_baseline(ratings, ctx)
+                apply_physical_modifiers(ratings, ctx)
+                current = tuple(input_value(name, ws.cell(index, columns[name]).value)
+                                for name in OVR_INPUT_FIELDS)
+                stored = inputs.get(pid)
+                count = len(OVR_INPUT_FIELDS)
+                # Keep pre-override inputs across repeated builds, unless a workbook cell was edited.
+                base = tuple(stored[i] if stored and current[i] == stored[i + count] else current[i]
+                             for i in range(count))
+                ratings.update({name: value for name, value in zip(OVR_INPUT_FIELDS, base)
+                                if value is not None})
+                fit_overall_target(ratings, ctx, target)
+                for name in (*ALL_ATTRS, "Fastbreak"):
+                    ws.cell(index, columns[name], ratings[name])
+                for name, value in zip(OVR_INPUT_FIELDS[2:], base[2:]):
+                    ws.cell(index, columns[name]).value = value
+                changes += 1
+            for name, value in manual.items():
+                if name == "Overall":
+                    continue
                 ws.cell(index, columns[name], value)
                 changes += 1
+            if "Overall" in manual and "Speed" in manual and "Fastbreak" not in manual:
+                ws.cell(index, columns["Fastbreak"], max(50, min(99, field_value("Speed", manual["Speed"]))))
+            if "Overall" in manual:
+                applied = tuple(input_value(name, ws.cell(index, columns[name]).value)
+                                for name in OVR_INPUT_FIELDS)
+                inputs[pid] = (*base, *applied)
             row = {name: ws.cell(index, col).value for name, col in columns.items()}
             for name in SHEET_COLUMNS:
                 value = row[name]
@@ -404,6 +461,13 @@ def apply_overrides(workbook, overrides, *, blacklist=None):
                 raise ValueError(f"{pid}: First Name and Last Name must not be empty")
             if all(row.get(c) for c in ("Birth Year", "Birth Month", "Birth Day")):
                 date(int(row["Birth Year"]), int(row["Birth Month"]), int(row["Birth Day"]))
+    if inputs:
+        cache = workbook[OVR_INPUT_SHEET] if OVR_INPUT_SHEET in workbook else workbook.create_sheet(OVR_INPUT_SHEET)
+        cache.delete_rows(1, cache.max_row)
+        cache.append(OVR_INPUT_HEADERS)
+        for pid, values in sorted(inputs.items()):
+            cache.append((pid, *values))
+        cache.sheet_state = "hidden"
     absent = sorted(set(overrides) - seen)
     if absent:
         print(f"Overrides retained for {len(absent)} absent/excluded ProA IDs: {', '.join(map(str, absent))}")

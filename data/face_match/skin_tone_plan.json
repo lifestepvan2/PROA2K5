@@ -143,6 +143,11 @@
       "skin_tone": 0
     },
     {
+      "proa_id": "2001288",
+      "pid": 765,
+      "skin_tone": 0
+    },
+    {
       "proa_id": "2001322",
       "pid": 1162,
       "skin_tone": 0
@@ -213,13 +218,13 @@
       "skin_tone": 0
     },
     {
-      "proa_id": "2001622",
-      "pid": 1133,
+      "proa_id": "2001623",
+      "pid": 283,
       "skin_tone": 0
     },
     {
-      "proa_id": "2001623",
-      "pid": 283,
+      "proa_id": "2001626",
+      "pid": 672,
       "skin_tone": 0
     },
     {
@@ -325,6 +330,11 @@
     {
       "proa_id": "2001947",
       "pid": 249,
+      "skin_tone": 0
+    },
+    {
+      "proa_id": "2001950",
+      "pid": 1099,
       "skin_tone": 0
     },
     {
@@ -783,11 +793,6 @@
       "skin_tone": 0
     },
     {
-      "proa_id": "2004208",
-      "pid": 984,
-      "skin_tone": 0
-    },
-    {
       "proa_id": "2004210",
       "pid": 1044,
       "skin_tone": 0
@@ -1113,6 +1118,11 @@
       "skin_tone": 0
     },
     {
+      "proa_id": "2005025",
+      "pid": 759,
+      "skin_tone": 0
+    },
+    {
       "proa_id": "2005027",
       "pid": 970,
       "skin_tone": 0
@@ -1210,16 +1220,6 @@
     {
       "proa_id": "2005422",
       "pid": 152,
-      "skin_tone": 0
-    },
-    {
-      "proa_id": "2005430",
-      "pid": 754,
-      "skin_tone": 0
-    },
-    {
-      "proa_id": "2005431",
-      "pid": 1173,
       "skin_tone": 0
     },
     {
@@ -2054,6 +2054,13 @@
     {
       "proa_id": "2004918",
       "pid": 388,
+      "skin_tone": 0,
+      "skin_target": 1.194,
+      "leg_byte": 5
+    },
+    {
+      "proa_id": "2005025",
+      "pid": 759,
       "skin_tone": 0,
       "skin_target": 1.194,
       "leg_byte": 5

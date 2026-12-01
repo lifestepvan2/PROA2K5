@@ -138,10 +138,40 @@ class CourtColourTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "verified original floor layout"):
             courts.recolour(before + b"x", value, {**CONTROL, "primary": "alpha"})
 
-    def test_alpha_is_refused_for_unverified_arenas(self):
+    def test_slot_016_clear_zone_preserves_other_original_geometry(self):
+        value = arena()
+        value.update(slot=16, asset="s016.iff", untextured_floor_material_indices=[12, 13],
+                     shared_floor_paint_material_indices=[], filled_circle_masks=[], line_masks=[])
+        value["materials"] = [{"index": i, "rgba_offset": 0x200 + i * 4, "rgba": [128, 128, 128, 255]}
+                              for i in range(15)]
+        value["materials"][12]["rgba"] = [20, 40, 100, 255]
+        value["plain_paint_parts"] = [{"material_index": 11,
+                                       "colour_streams": [{"format": "V4-5", "data_offset": 0x300, "count": 4}]}]
+        before = bytearray(0x400)
+        before[0x200:0x23c] = bytes([50, 60, 70, 226]) * 15
+        before[0x300:0x308] = bytes([7] * 8)
+        before = bytes(before)
+        value["decoded_sha256"] = courts.digest(before)
+        result, _ = courts.recolour(before, value, {**CONTROL, "secondary": "alpha"})
+        self.assertEqual(result[0x22c:0x230], before[0x22c:0x22f] + b"\0")
+        self.assertEqual(result[0x230:0x234], bytes.fromhex("123456e2"))
+        self.assertEqual(result[0x300:0x308], before[0x300:0x308])
+        changed = {i for i, (a, b) in enumerate(zip(before, result)) if a != b}
+        self.assertEqual(changed, {0x22f, 0x230, 0x231, 0x232})
+        with self.assertRaisesRegex(ValueError, "verified original floor layout"):
+            courts.recolour(before + b"x", value, {**CONTROL, "secondary": "alpha"})
+        value["shared_floor_paint_material_indices"] = [11]
+        with self.assertRaisesRegex(ValueError, "verified original floor layout"):
+            courts.recolour(before, value, {**CONTROL, "secondary": "alpha"})
+
+    def test_alpha_is_refused_for_unverified_arenas_and_slot_016_apron(self):
         for field in ("primary", "secondary"):
-            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "only verified for slot 018"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "court alpha is not supported"):
                 courts.recolour(source(), arena(), {**CONTROL, field: "alpha"})
+        value = arena()
+        value.update(slot=16, asset="s016.iff")
+        with self.assertRaisesRegex(ValueError, "not supported for primary"):
+            courts.recolour(source(), value, {**CONTROL, "primary": "alpha"})
 
     def test_source_fingerprints_and_fixed_span_refusal(self):
         value = arena()

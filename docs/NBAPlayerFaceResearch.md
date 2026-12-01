@@ -1,0 +1,436 @@
+# NBA donor face and mesh research
+
+Research snapshot, 2026-12-01. This includes experimental portrait-fitting
+and reconstructed-face previews, **not an ISO-ready likeness pipeline**.
+
+## Scope and evidence
+
+The source is the pristine Europe ISO, SHA-256
+`4cdad2339dbe2828b440ca222f869f234b15c0321c8dcdeac016a30b10678fb7`.
+We inventoried both standard home and away packages for the 479 distinct
+model PIDs in `data/nba_defaults/players_unknown.csv` with a nonempty
+`team_slot < 39`. Every package was found and decoded, without inventory
+errors. This is the donor-record cohort, **not** every possible archive
+asset or every player record in the game.
+
+The accompanying session inventory contains per-PID chunk locations,
+decoded hashes, material names, stream sizes and experimental surface
+counts. A separate UV-overlay sheet compares PIDs 5, 22 and 776. The
+script and both outputs are session research artifacts; they do not
+modify the ISO or artist workspace.
+
+Runtime observations below use an existing gameplay save state read
+without changing it. Its loaded assets need not be pristine; the static
+inventory and the runtime observations are distinct evidence.
+Experimental triangle counts are reconstructed from VIF output/strip
+metadata, not a graphics API or a count of unique vertices.
+
+## Identity and packages
+
+- The normal model ID is the player record's `u16` at `+0x04`, and the
+  archive names are `p<ID>h.iff` and `p<ID>a.iff`, using at least three
+  digits, e.g. `p005h.iff`. Use
+  [`player_asset_name`](../scripts/player_texture_iso.py), rather than
+  constructing unpadded names.
+- In this cohort, all 479 home packages are byte-identical to their
+  corresponding away packages in the pristine ISO. They are still
+  **separate archive entries**: a replacement needs both, and must not
+  assume they remain identical after editing.
+- PIDs 35 and 404 also have `h2`/`a2` packages in this cohort. For PID
+  35 these contain a different high mesh and a low head absent from the
+  standard package. Their selection conditions and relevance to current
+  ProA builds remain unverified; do not silently overwrite or ignore them
+  in an eventual general-purpose editor.
+- A model edit affects every roster use of that PID. The model-local
+  `face` atlas is **not** the separate lineup portrait. Portrait lookup
+  uses record `+0x06` and flags, and `+0x06` also participates in model
+  loading; see [portrait selection](./player_record_layout.md#portrait-selection).
+- The created-player path is different: its gate is `+0x08` bit 0
+  **and** nonzero `+0x68`. Created appearances use `hihead%02d%02d.iff`
+  and the created-head pool. Do not assume editing an NBA donor's
+  `hihead` will change an enabled created player's face. A future design
+  must explicitly handle the trade-off with created hair, tattoos and
+  other appearance controls; test texture behavior rather than infer it
+  from the retained PID. See
+  [created-player findings](./player_record_layout.md#created-player-hairstyle-level-of-detail).
+
+## Resources, textures and material parts
+
+Each package is a sequence of independently compressed resources with
+32-byte headers, including stored, decoded system, video and scratch
+sizes. Scene pointers are tagged relative offsets inside the decoded
+system bytes; they are not absolute ISO pointers. See
+[`player_texture_iso.py`](../scripts/player_texture_iso.py) and
+[`texture_catalogue.py`](../scripts/texture_catalogue.py).
+
+| Resource | Census result and implications |
+|---|---|
+| `face` TXTR | One per standard package: 256 x 256, linear PSMT8, 65,536 indices plus a 1,024-byte CSM1-swizzled palette, one stored level. The 479 decoded resources have 476 distinct byte hashes: identical source faces can occur across PIDs. They are nonetheless model-local resources. |
+| `hihead` SCNE | One per package; all 479 decoded scenes and all 479 `face` streams have distinct hashes. Each is a player mesh with a `face` and `neck_mat` part; 478 also have `headband_mat`, and 12 have an additional `hair` part. Parts are not a guarantee of separate visible objects in every rendering mode. |
+| `lohead` SCNE | Present in 27 packages, all with distinct decoded scene and face-stream hashes. The other 452 packages have no `lohead`; they use the shared `low_head` path described below. |
+| `hair` TXTR | Present in 42 packages; 12 of these have an explicit high-head `hair` mesh part, and one has a low-head `hair` part. The other 30 have a hair texture but no `hair` part in either inspected scene; its actual use is not established by this inventory. |
+| `neck`, `arm` TXTR | One model-local 128 x 64 neck and 128 x 128 arm in every package. Their image content can be shared across PIDs; the legs instead follow the roster skin selector. |
+
+Hair cannot be assumed to have one format or size. Representative sources
+include 64 x 64 linear PSMT8 (PID 7), 128 x 64 PSMT8 with four
+GS-upload mip levels (PID 35), 128 x 64 PSMT4 with four GS-upload levels
+(PID 776), and 32 x 32 linear PSMT4 (PID 1100). PID 579 has a 128 x 128
+PSMT8 five-level GS-upload hair texture. Regenerate the actual source's
+stored levels and palette; do not blindly use the face encoder settings.
+Also, some apparent hair is represented on the face atlas and/or face
+surface. An asset with no separate `hair` part should not be classified as
+bald based on that absence alone.
+
+Material names above use the game's actual field at
+`scene.materials + index * 0x60 + 0x58`. The older shared
+`texture_catalogue.scene_materials` labels are shifted by one record;
+its material/descriptor association should not be trusted for this
+investigation without independent verification. The existing
+[`scene_points`](../scripts/inspect_created_hair.py) uses the correct
+name field.
+
+## High and low detail
+
+The stock NBA and created-player low-head systems are different:
+
+1. `hihead` is the PID-specific detailed head in the model package.
+2. The executable's NBA lookup at EE `0x18A894..0x18A8AC` looks for
+   that package's `lohead`; a successful lookup records a player-specific
+   low scene. The low-head allocation path at `0x18C7C8..0x18C844`
+   otherwise draws from the NBA `low_head` pool. Created players use a
+   separate `locreatehead` pool.
+3. The pristine shared `low_head` SCNE is byte-identical in
+   `gamedataextra.iff` at chunk `0x113F80` and `frontend.iff` at
+   `0x50480`: 24,672 decoded system bytes, no video tail, a `face`,
+   `neck_mat` and `headband_mat` part. Its face stream reconstructs
+   402 triangles. Locate resources by parsing and name rather than
+   assuming these original offsets after repacking.
+4. In the read-only gameplay snapshot, PID 5's loaded low scene is
+   `lohead`, while PIDs 22, 553 and 826 have distinct instances named
+   `low_head` referencing the same shared template. This corroborates
+   the executable trace, but is not a survey of all game modes.
+
+Both kinds of low head use a player's own face image. In that snapshot,
+the `face` material of both high and low scenes points to the same
+model-local `face` texture descriptor for PID 5 and PID 22. This also
+means a face-atlas edit can carry through both LODs, although a texture
+aligned to one mesh may look different on the other.
+
+| Example | High face triangles | Low face triangles | Low source |
+|---|---:|---:|---|
+| PID 5, Allen Iverson | 1,892 | 432 | own `lohead` |
+| PID 22, Glenn Robinson | 1,644 | 402 | shared `low_head` |
+| PID 776, James Worthy | 1,770 | 424 | own `lohead`, also a separate 28-triangle low hair part |
+
+Across the 479 high faces the experimental count is 1,644..2,202
+triangles, median 1,644. The 27 own low faces are 410..524, median
+432. Counts describe reconstructed submitted triangles, not hardware
+cost, visible triangles, or animation fidelity.
+
+**Consequence:** changing the shared `low_head` template directly changes
+the generic low geometry for many players. One plausible future approach
+is to add a PID-specific `lohead` to a package that lacks one, allowing
+the existing lookup to find it. That is a hypothesis, not a tested
+writer: resource registration/order, instance lifetime, textures,
+allocation and behavior in all modes must first be verified. For the 27
+existing unique low heads, a local scene edit is a more direct candidate.
+Keeping the generic low head is also an option for an initial texture-only
+or high-mesh experiment, with an expected identity/silhouette change at
+the transition.
+
+## UVs and vertex streams
+
+The `face` atlas is not a portrait: it contains a frontal face, a side
+region, hair/scalp, an eye, teeth/mouth and an ear in separate regions.
+The existing face matcher crops the front region from `(0, 100, 136,
+256)`; that crop is not a complete texture-editing template.
+
+The existing experimental VIF surface decoder recovers positions,
+UV pairs, triangle-strip restarts and reused output vertices for all
+479 high and 27 individual low face streams. In the three overlay
+examples, plotting `(packed_uv - 32768) / 32` in 256 x 256 pixel
+coordinates places facial, ear and other triangle islands over plausible
+corresponding atlas regions for both high and low faces. This is strong
+offline evidence for that mapping, not a complete proof of the runtime
+UV conversion, wrap/clamp behavior or animation. Some packed U values
+exceed the nominal one-atlas range; the review image uses modulo for
+display and skips seam-crossing edges. A production exporter must resolve
+the runtime texture transform and seam behavior rather than silently
+clamping or assuming this display convention.
+
+The mesh stream uses VIF batches with packed V3-8/V4-8 normal-like data,
+V2-16 UVs and V4-16 positions/output addresses. Metadata describes
+strip starts and vertex copies, including previous-batch reuse. The
+positions are quantized **local** values; scene scale, bias and runtime
+transforms matter. A useful interchange must preserve per-corner UV and
+normal seams, orientation, duplicate positions and original vertex
+identity; raw OBJ positions alone are not game-space coordinates.
+
+The current hair encoder is **not a general face encoder**. For example,
+PID 5's high face has 48 VIF batches and 771 extra metadata qwords before
+the copy lists; PID 22's high face has 40 batches and 791 extra qwords.
+In the sampled VU program those records participate in processing and
+blending transform matrices. Their precise per-vertex meaning, rig,
+weights and facial animation are not fully decoded. The current surface
+exporter can reconstruct a static triangle/UV approximation, but drops
+this metadata; the hair writer emits a simpler stream. Round-tripping
+only triangles and UVs would therefore **not** demonstrate a safe
+animated face replacement.
+
+An in-memory position-only probe on PID 22's original high face changed
+one packed X value from 32767 to 32799 without rewriting the surrounding
+VIF data. The decoder reported two affected output slots due to reuse;
+all 1,644 reconstructed triangles, UVs and normals remained unchanged.
+Only two decoded scene bytes changed, so the existing metadata was
+preserved. The scene recompressed into its original 35,136-byte span with
+its original 16-byte scratch and decoded exactly. This establishes that a
+small position edit is structurally possible, **not** that it looks right
+or animates correctly in game. Duplicate seam vertices, normals, animation
+transforms and larger or topology-changing edits remain unresolved.
+
+## Offline head preview
+
+The experimental viewer requires Python and the project's existing Pillow and
+NumPy dependencies, plus a WebGL-capable browser. For example:
+
+```powershell
+python scripts\preview_player_head.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (Europe).iso" --pid 22 --side h --out "C:\Temp\head-22"
+```
+
+Open `C:\Temp\head-22\index.html`. Drag to rotate, use the wheel to zoom,
+and select high or low detail. The output directory must not already exist.
+The exporter reads the ISO but never edits it. `--side a` selects away.
+The viewer embeds its assets and works offline; the directory also contains
+`high.obj`, `low.obj`, `materials.mtl` and texture PNGs for visualization
+and mesh editing in Blender. OBJ geometry is **not** a native round trip.
+
+To see manual artwork, add `--workspace texture_workspace_ISO`. It resolves
+the current face, neck and, where used, hair masters by their stable IDs,
+including renamed files. It applies the workspace palette settings and native
+texture quantization in memory, without changing the masters. It overlays all
+selected masters on the supplied package even when that package came from a
+modified ISO. It does not run roster or skin automation; a future build may
+therefore differ. Use a new output directory to refresh after editing.
+
+To inspect an independently modified native player package, add
+`--asset "C:\path\to\modified-player.iff"`. This replaces the selected ISO
+player package for the preview; the caller must select the matching PID and
+side. The ISO still supplies the shared low-head fallback if the package has
+no `lohead`. The page records the ISO path, package source and package
+SHA-256. A compatible modified ISO can also be supplied directly, without
+`--asset`; its archive must retain the supported Europe ISO structure and
+size. The exporter is read-only and does not create edited game assets.
+
+The preview draws face, neck and separate hair parts, but is deliberately not
+an in-game renderer. It uses unskinned local vertices, approximate static
+framing, normalized UVs with repeat wrapping, and unlit colors; normal,
+lighting, runtime pose, animation and scene transforms are not reproduced.
+Face and neck RGB are made opaque to retain meaningful color under zero
+alpha; hair alpha is only approximated. Goggles and other details may
+therefore look wrong. Headbands and roster-driven created-player appearance
+are not rendered. Non-face UV interpretation can be toggled for research;
+neither interpretation has been proven in game. Each LOD is independently
+framed, so its relative game-space size and position are not measured.
+Blender import and visual comparison against the game remain unverified.
+
+## Experimental portrait fitting and donor ranking
+
+`fit_player_face.py` accepts one portrait, including a non-frontal portrait
+when the landmark detector can process it. It runs locally with the existing
+InsightFace `buffalo_l` models, OpenCV, SciPy, NumPy and Pillow. It also
+requires the existing `data/face_match/embeddings.npz` donor cache and the
+compatible Europe ISO. The InsightFace code and model weights have different
+licenses: review the [model license](https://github.com/deepinsight/insightface#license)
+before use or distribution. No image is sent to a service by this workflow.
+
+```powershell
+python scripts\fit_player_face.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (Europe).iso" --portrait "assets\PS_out\2002089.png" --out "C:\Temp\bretzel-face" --include-pid 754 --include-pid 232
+```
+
+Open `C:\Temp\bretzel-face\preview\index.html`. The output directory must be
+new. It also contains `fitted_face.png`, `atlas_coverage.png`, a candidate
+sheet, a portrait hair-mask diagnostic and `report.json`. The face atlas
+retains the donor's alpha channel, including RGB under zero alpha. The preview
+quantizes it with the native encoder; the source image, ISO, workspace and
+roster are never changed. `preview_player_head.py --face PATH` can preview a
+manually edited atlas. `--face` takes precedence over a workspace face master.
+
+The existing ArcFace cache shortlists 12 candidates by default, then the
+tool renders their actual high-face geometry and compares 106 normalized
+landmarks. `--candidates N` changes the shortlist, `--include-pid N` adds a
+specific donor, and `--select-pid N` selects and includes a specific donor.
+This is not an exhaustive search, a guaranteed best likeness, or a league-wide
+PID assignment. Reusing an already allocated PID affects every player using it.
+
+Hair gets a small default ranking weight from a **dark-pixel silhouette
+heuristic**, not hairstyle recognition. Inspect `portrait_hair_mask.png`
+and the candidate sheet: lighting, backgrounds, hats, light hair and unusual
+poses can invalidate it. `--hair-weight 0` disables its influence.
+
+For each visible high-face UV triangle, the fitter projects landmark-warped
+portrait pixels back onto the native atlas, checks the approximate front depth,
+and feathers the boundary. Separate eye/teeth/mouth tiles are deliberately
+preserved from the donor because the first projection experiment damaged the
+eyes. The sides, hair and other uncovered pixels also remain donor artwork.
+For tilted faces the renderer uses an approximate detector-derived pose;
+occluded features and parts outside the reference remain unknown. A single
+three-quarter image of a *rendered donor* was used as an offline pose probe;
+real angled photos have not been independently validated.
+
+**Review only:** skin seams, hairstyle, eyebrows, gaze and facial expression
+may differ from the player; a low LOD can map the same atlas differently.
+Quantization can add visible grain because this face format has only 256
+palette entries and the encoder preserves native alpha exactly. It is not
+validated against the game, and no generated atlas is automatically installed
+into the workspace or ISO. A production path needs explicit human approval,
+both player package sides, PID ownership, skin-automation precedence and
+fresh-load/LOD checks.
+
+## Created hairstyle graft investigation
+
+An offline geometry-only probe aligned head-5 created hairstyles 5 and 22 to
+PID 754 by isotropic X-width scaling and trimmed nearest-vertex translation.
+The created face samples' median nearest-vertex distances to the NBA face
+were approximately 1.99% of NBA head width, with 90th percentiles around
+5.4%. The aligned hair silhouettes appeared roughly head-shaped from the
+front and side. These are **raw local-space vertex distances**, not accurate
+surface clearance, game-space coordinates, a proof of matching hairlines or
+a rendered/game test. Hair can intersect the scalp, and PID 754 already has
+hair on its face surface/atlas.
+
+The tested created `hair04_mat` and `hair21_mat` streams each use eight
+batches with no extra pre-copy metadata qwords; the sampled NBA PID 776
+separate `hair` stream has six such qwords across eight batches. Created
+styles bind named `hairXX_mat` materials to a generated `hair` texture;
+the NBA path's material/texture binding, scene scale and transforms cannot
+be assumed equivalent. A graft therefore needs explicit part/material and
+texture binding, alignment and scalp clearance, removal or replacement of
+existing hair, a suitable low LOD, and separate runtime testing. The existing
+created-hair encoder cannot be treated as a general NBA mesh writer.
+
+The donor census found separate hair mesh parts on only 12 of 479 high NBA
+heads; many other hairstyles are integrated into the face surface or atlas.
+Curating interchangeable *whole donor heads* is feasible for previews, but
+swapping just their hair is not generally a texture-only operation. No NBA
+hair graft or hairstyle swap has been installed or tested in game.
+
+## Single-photo 3D reconstruction experiment
+
+`scripts/reconstruct_player_face.py` is a separate experiment using the
+official [3DDFA_V2](https://github.com/cleardusk/3DDFA_V2) 120x120 ONNX
+regressor and its Basel-derived 3D morphable model, rather than DECA. It
+estimates face shape and expression from one photo on CPU, producing a new
+38,365-vertex, 76,073-triangle face surface. Unlike the landmark fitter, it
+does not reuse a donor's facial geometry. The regressor's input resolution
+limits fine detail; depth and occluded areas are estimates, not measurements.
+
+The browser preview and `face.obj` use the reconstructed shape in frontal
+model coordinates, with the original portrait projected onto it through the
+estimated camera. The resulting appearance is most informative near the
+photo's viewing angle; profile textures stretch and can contain background.
+It is **not a complete head**: the output has no scalp/back, usable hair,
+separate eyes, neck, animation data, native topology or game material setup.
+The mouth may have a visible gap. Expression is whatever the model estimates
+from the portrait, not an animation-ready neutral expression. A 3DMM mesh
+cannot simply replace an animated NBA scene or shared low-LOD scene.
+
+The Bretzel portrait was tested locally and displayed in the interactive
+viewer from the front and an oblique angle. This confirms a viewable mesh,
+not likeness accuracy or game compatibility. A synthetic angled donor rendering
+is also used as an integration probe; it showed obvious texture streaks on
+the occluded side and does not establish accuracy on real three-quarter
+images. Further work needs robust neutral-shape and donor-space
+registration, preserving native facial animation/eye placement, hair/scalp and
+neck attachment, UV baking and hidden-surface completion, polycount/LOD
+conversion, native serialization, and in-game evaluation.
+
+For reproducibility, obtain the four **official** assets separately (not
+included in this repository):
+
+* [MobileNet 3DDFA_V2 ONNX](https://drive.google.com/file/d/1YpO1KfXvJHRmCBkErNa62dHm-CUjsoIk/view)
+* [bfm_noneck_v3.pkl](https://github.com/cleardusk/3DDFA_V2/blob/master/configs/bfm_noneck_v3.pkl)
+* [tri.pkl](https://github.com/cleardusk/3DDFA_V2/blob/master/configs/tri.pkl)
+* [param_mean_std_62d_120x120.pkl](https://github.com/cleardusk/3DDFA_V2/blob/master/configs/param_mean_std_62d_120x120.pkl)
+
+The script checks the exact upstream Git blob hashes of the pickle files and
+restricts their deserialization to NumPy array constructors. The tested ONNX
+SHA-256 was `1c0a8acd50db28987773324a9b2b816361468e3aa13cb6b212c911b889e08c3e`;
+the script checks and records that hash too. As with all model
+files, obtain them from a trusted source. The upstream code is MIT-licensed;
+that alone does **not** establish permission to redistribute or commercially
+use its pretrained weights or Basel-derived model. Check their separate
+terms before use or distribution. InsightFace's own model restrictions
+also apply to the face detector.
+
+Example, after placing the four files in `C:\Models\3ddfa`:
+
+```powershell
+python scripts\reconstruct_player_face.py --portrait assets\PS_out\2002089.png --out C:\Temp\bretzel-3ddfa --onnx C:\Models\3ddfa\mb1_120x120.onnx --bfm C:\Models\3ddfa\bfm_noneck_v3.pkl --tri C:\Models\3ddfa\tri.pkl --params C:\Models\3ddfa\param_mean_std_62d_120x120.pkl
+```
+
+The output directory must be new. Open `index.html` or import `face.obj` into
+Blender with its adjacent material and image. `report.json` records input and
+model hashes, bounding box, and mesh counts. This experiment does not modify
+the ISO, any roster, player assets or texture workspace.
+
+## Candidate pipeline and gates
+
+1. **Texture-only baseline.** Edit the existing model-local face masters
+   in `texture_workspace_ISO`, on both sides. Retain the native atlas
+   layout and meaningful RGB even at zero alpha. The native encoder
+   already quantizes with exact PS2 alpha and reports RGB error; skin
+   automation may regenerate the same masters, so define precedence and
+   preserve user artwork. Test eyes, teeth, facial hair, scalp, neck
+   matching, both LODs and fresh model loads. This does not produce a new
+   mesh or solve portrait-to-atlas authoring.
+2. **Read-only mesh interchange.** Build a bounded exporter for donor
+   high/low face and hair, with exact source/package fingerprints,
+   part/material identities, coordinate transforms, UV seams, normals
+   and native vertex provenance. Compare round-tripped topology and
+   texture projections against native data. Do not claim skeletal or
+   game-space fidelity until the transform and animation data are proven.
+3. **Minimal geometry experiment.** Prefer changing positions in an
+   existing donor's native stream while preserving topology, UVs,
+   metadata, material, rig and untouched resources byte-for-byte. This
+   still requires solving quantization, duplicate/copy references,
+   deforming vertex semantics and safe recompression. Test one small,
+   measurable deformation in an isolated ISO before arbitrary replacement.
+4. **Per-player low geometry.** First test modifying a PID with an
+   existing `lohead`; then independently test whether inserting one for a
+   generic-low PID actually selects it without affecting other PIDs.
+   Verify head/neck junction, both home/away sides, LOD transitions and
+   memory budget. Do not modify the global fallback for a single person.
+5. **General mesh replacement, later.** A topology-changing encoder
+   requires a verified representation and writer for transform/weight
+   metadata and any facial-animation relationships, plus normal/UV seams,
+   all face/hair parts and compatible resource allocation. A safe export
+   and import roundtrip, animated runtime comparison, and hardware budget
+   come before any production integration.
+
+Any writer must compose texture, skin and geometry edits against the
+same decoded source before recompression, validate exact readback and
+in-place scratch requirements, then combine **all original-coordinate
+edits before archive relocation**. Larger disc allocation does not prove
+PS2 RAM/VRAM safety. Existing repacking and merge constraints are in
+[ArchiveRepacking.md](./ArchiveRepacking.md) and
+[NativeTextureWorkflow.md](./NativeTextureWorkflow.md).
+
+## Future consolidated review catalogue
+
+When a controlled experimental ISO exists, review as one batch rather
+than repeated handoffs:
+
+1. Does a texture-only edit appear on both home and away, at close and
+   distant LOD, without damaging eyes, mouth, hair or neck?
+2. For a known `lohead` PID and a generic-low PID, are silhouette, UV
+   alignment and identity acceptable across transitions and replays?
+3. Does an untouched control PID remain unchanged, including one that
+   originally shared image content? What happens for repeated uses of
+   the edited PID?
+4. For a geometry experiment, do blinking, mouth movement, head turns,
+   accessories and hair stay attached without clipping or exploding?
+5. Do created-model and standard-model players behave as intended, and
+   do isolated fresh boots and actual PS2 hardware agree?
+
+No experiment ISO was built for this research, and no new NBA face,
+mesh, animation or hardware behavior has yet been visually certified.

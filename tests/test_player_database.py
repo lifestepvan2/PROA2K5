@@ -106,10 +106,114 @@ class PlayerDatabaseTests(unittest.TestCase):
             check.close()
         self.assertEqual((overrides.read_bytes(), blacklist.read_bytes()), before)
 
+    def test_overall_csv_uses_archetype_and_preserves_low_shooting(self):
+        path = self.csv_file(["ProA ID", "Overall"], [{"ProA ID": 123, "Overall": "85"}])
+        before = path.read_bytes()
+        wb = workbook()
+        ws = wb.active
+        columns = {cell.value: cell.column for cell in ws[1]}
+        ws.cell(2, columns["Position"], "SG")
+        ws.cell(2, columns["3pt Shot"], 50)
+        ws.cell(2, columns["Free Throws"], 27)
+        with contextlib.redirect_stdout(io.StringIO()):
+            db.apply_overrides(wb, db.load_overrides(path))
+            add_overall(wb)
+        row = dict(zip([cell.value for cell in ws[1]], next(ws.iter_rows(min_row=2, values_only=True))))
+        self.assertEqual((row["3pt Shot"], row["Free Throws"]), (50, 27))
+        self.assertAlmostEqual(predict_overall("SG", row, row["Height"], row["Weight"],
+                                              player_extras(row, row)), 85, delta=.1)
+        self.assertGreater(row["Ball Handling"], row["Post Offense"])
+        self.assertEqual(row["Fastbreak"], row["Speed"])
+        self.assertTrue(row["Overall"].startswith("="))
+        self.assertEqual(path.read_bytes(), before)
+        wb.close()
+
+    def test_overall_and_individual_overrides_are_ordered_and_idempotent(self):
+        path = self.csv_file(["ProA ID", "Overall", "Position", "3pt Shot", "Speed", "Consistency"], [
+            {"ProA ID": 123, "Overall": 85, "Position": "C", "3pt Shot": 90,
+             "Speed": 71, "Consistency": 99},
+        ])
+        manual = db.load_overrides(path)
+        wb = workbook()
+        ws = wb.active
+        columns = {cell.value: cell.column for cell in ws[1]}
+        ws.cell(2, columns["3pt Shot"], 50)
+        ws.cell(2, columns["Free Throws"], 27)
+        snapshots = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                db.apply_overrides(wb, manual)
+                snapshots.append(dict(zip([cell.value for cell in ws[1]],
+                                          next(ws.iter_rows(min_row=2, values_only=True)))))
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertEqual((snapshots[0]["Position"], snapshots[0]["3pt Shot"],
+                          snapshots[0]["Free Throws"], snapshots[0]["Speed"],
+                          snapshots[0]["Fastbreak"], snapshots[0]["Consistency"]),
+                         ("C", 90, 27, 71, 71, 99))
+        book = self.root / "reapply.xlsx"
+        wb.save(book)
+        wb.close()
+        wb = openpyxl.load_workbook(book)
+        with contextlib.redirect_stdout(io.StringIO()):
+            db.apply_overrides(wb, manual)
+        ws = wb["Example"]
+        row = dict(zip([cell.value for cell in ws[1]], next(ws.iter_rows(min_row=2, values_only=True))))
+        self.assertEqual({name: row[name] for name in (*db.ALL_ATTRS, *db.HIDDEN_ATTRS)},
+                         {name: snapshots[0][name] for name in (*db.ALL_ATTRS, *db.HIDDEN_ATTRS)})
+        with contextlib.redirect_stdout(io.StringIO()):
+            db.apply_overrides(wb, {123: {"Overall": 85, "Position": "C"}})
+        row = dict(zip([cell.value for cell in ws[1]], next(ws.iter_rows(min_row=2, values_only=True))))
+        self.assertEqual((row["3pt Shot"], row["Free Throws"], row["Consistency"]), (50, 27, 50))
+        self.assertAlmostEqual(predict_overall("C", row, row["Height"], row["Weight"],
+                                              player_extras(row, row)), 85, delta=.1)
+        self.assertEqual(wb[db.OVR_INPUT_SHEET].sheet_state, "hidden")
+        wb.close()
+
+    def test_explicit_shooting_override_is_applied_after_overall_fit(self):
+        baseline, overridden = workbook(), workbook()
+        with contextlib.redirect_stdout(io.StringIO()):
+            db.apply_overrides(baseline, {123: {"Overall": 85}})
+            db.apply_overrides(overridden, {123: {"Overall": 85, "3pt Shot": 95, "Free Throws": 28}})
+        rows = [dict(zip([c.value for c in wb["Example"][1]],
+                         next(wb["Example"].iter_rows(min_row=2, values_only=True))))
+                for wb in (baseline, overridden)]
+        for name in (*db.ALL_ATTRS, *db.HIDDEN_ATTRS):
+            if name not in ("3pt Shot", "Free Throws"):
+                self.assertEqual(rows[0][name], rows[1][name], name)
+        self.assertEqual((rows[1]["3pt Shot"], rows[1]["Free Throws"]), (95, 28))
+        baseline.close()
+        overridden.close()
+
+    def test_overall_reuses_edited_shooting_and_respects_explicit_fastbreak(self):
+        wb = workbook()
+        ws = wb.active
+        columns = {cell.value: cell.column for cell in ws[1]}
+        manual = {123: {"Overall": 85, "Speed": 70, "Fastbreak": 80}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            db.apply_overrides(wb, manual)
+            ws.cell(2, columns["Free Throws"], 40)
+            db.apply_overrides(wb, manual)
+        self.assertEqual(ws.cell(2, columns["Free Throws"]).value, 40)
+        self.assertEqual(ws.cell(2, columns["Speed"]).value, 70)
+        self.assertEqual(ws.cell(2, columns["Fastbreak"]).value, 80)
+        wb.close()
+
+    def test_overall_xlsx_and_impossible_target(self):
+        path = self.root / "manual.xlsx"
+        wb = overrides_xlsx.make_workbook([{"ProA ID": 123, "Overall": 80}], db.OVERRIDE_COLUMNS)
+        wb.save(path)
+        wb.close()
+        self.assertEqual(db.load_overrides(path), {123: {"Overall": 80}})
+        wb = workbook()
+        with self.assertRaisesRegex(ValueError, "123: cannot fit target Overall"):
+            db.apply_overrides(wb, {123: {"Overall": 25}})
+        wb.close()
+
     def test_duplicate_ids_unknown_headers_invalid_values_rejected(self):
         for columns, rows in [
             (["ProA ID"], [{"ProA ID": 123}, {"ProA ID": 123}]),
-            (["ProA ID", "Overall"], [{"ProA ID": 123, "Overall": 99}]),
+            (["ProA ID", "Not a column"], [{"ProA ID": 123, "Not a column": 99}]),
+            (["ProA ID", "Overall"], [{"ProA ID": 123, "Overall": "nan"}]),
             (["ProA ID", "Dunk"], [{"ProA ID": 123, "Dunk": "bad"}]),
             (["ProA ID", "Dunk"], [{"ProA ID": 123, "Dunk": "nan"}]),
             (["ProA ID", "Last Name"], [{"ProA ID": 123, "Last Name": "LongerThanTwelve"}]),
@@ -314,12 +418,21 @@ class PlayerDatabaseTests(unittest.TestCase):
             {**player(pid, mpg=mpg), "first_name": "Test", "last_name": str(pid)}
             for pid, mpg in ((1, 20), (2, 30), (3, 0))
         ]
+        players[0]["history"]["seasons"]["2026_2027"]["totals"].update(FTM=0, FTA=12)
         with contextlib.redirect_stdout(io.StringIO()):
             report = scraper.write_excel({435: players}, self.root / "ratings.xlsx", db.SHEET_COLUMNS,
-                                         max_players=2, overrides={1: {"Dunk": 99}}, rating_year=2026,
+                                         max_players=2, overrides={1: {"Dunk": 99, "Free Throws": 49}},
+                                         rating_year=2026,
                                          team_results={435: result(8, 3)})
         self.assertEqual(set(report["player_ratings"]), {"1", "2"})
-        self.assertAlmostEqual(report["teams"]["435"]["average"], 80, delta=.1)
+        self.assertAlmostEqual(report["baseline"]["teams"]["435"]["average"], 80, delta=.1)
+        self.assertEqual(report["player_ratings"]["1"]["shooting"]["Free Throws"]["after"], 25)
+        wb = openpyxl.load_workbook(self.root / "ratings.xlsx")
+        rows = wb["Dragons"].iter_rows(values_only=True)
+        headers = next(rows)
+        exported = {row["ProA ID"]: row for row in (dict(zip(headers, values)) for values in rows)}
+        self.assertEqual(exported[1]["Free Throws"], 49)
+        wb.close()
 
     def test_nat_is_parsed_next_to_pos_and_populates_college(self):
         html = """<table><tr><th>#</th><th>Vorname</th><th>Nachname</th><th>Geb</th>

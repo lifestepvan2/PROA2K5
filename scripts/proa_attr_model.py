@@ -655,7 +655,7 @@ PROTECTED_ATTRS = frozenset({"3pt Shot", "Free Throws"})
 
 def fit_overall_target(ratings: Ratings, ctx: PlayerContext, target: float) -> None:
     """Preserve shooting and skill shape while fitting real attributes, including Fastbreak."""
-    if not math.isfinite(target) or not 65 <= target <= 95:
+    if not math.isfinite(target) or not ATTR_MIN <= target <= ATTR_MAX:
         raise ValueError(f"Invalid target Overall: {target!r}")
     if __package__:
         from .overall_data import player_extras
@@ -676,6 +676,8 @@ def fit_overall_target(ratings: Ratings, ctx: PlayerContext, target: float) -> N
 
     def finish(candidate: Ratings) -> Ratings:
         apply_positional_floors(candidate, ctx)
+        for attr in PROTECTED_ATTRS:
+            candidate[attr] = ratings[attr]
         candidate["Fastbreak"] = max(50, min(99, candidate["Speed"]))
         return candidate
 

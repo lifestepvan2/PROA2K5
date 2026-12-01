@@ -146,6 +146,14 @@ class TargetFittingTests(unittest.TestCase):
                          {n: before[n] for n in HIDDEN_ATTR_OFFSETS if n != "Fastbreak"})
         self.assertEqual(ratings["Fastbreak"], ratings["Speed"])
 
+    def test_fitting_preserves_shooting_below_baseline_floors(self):
+        ctx = PlayerContext(position="SG", proa_id=123)
+        ratings = build_ratings(ctx, target_overall=80)
+        ratings.update({"3pt Shot": 50, "Free Throws": 27})
+        fit_overall_target(ratings, ctx, 80)
+        self.assertEqual((ratings["3pt Shot"], ratings["Free Throws"]), (50, 27))
+        self.assertAlmostEqual(self.overall(ctx, ratings), 80, delta=.1)
+
     def test_same_target_retains_physical_and_age_differences(self):
         ctx = PlayerContext(position="C", height_m=2.02, weight_kg=95, birth_year=2000,
                             rating_year=2026, proa_id=123)
@@ -163,7 +171,7 @@ class TargetFittingTests(unittest.TestCase):
                 build_ratings(PlayerContext(), target_overall=80)
 
     def test_invalid_or_unreachable_targets_fail(self):
-        for target in (float("nan"), 64, 96):
+        for target in (float("nan"), 24, 100):
             with self.subTest(target=target), self.assertRaisesRegex(ValueError, "Invalid target"):
                 build_ratings(PlayerContext(), target_overall=target)
         ratings = dict.fromkeys(ALL_ATTRS, 99)

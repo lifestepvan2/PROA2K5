@@ -1,0 +1,77 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import fit_player_face as fit
+
+
+def quad():
+    return {"positions": [(0, 0, 100), (100, 0, 100), (100, 100, 100), (0, 100, 100)],
+            "uvs": [(32768, 40960), (40960, 40960), (40960, 32768), (32768, 32768)],
+            "triangles": [(0, 1, 2), (0, 2, 3)]}
+
+
+class FaceFitTests(unittest.TestCase):
+    def test_landmark_score_ignores_translation_rotation_and_scale(self):
+        rng = np.random.default_rng(42)
+        points = rng.uniform(-5, 5, (106, 2))
+        eyes = np.array([[-2., 0.], [2., 0.]])
+        rotation = np.array([[0., -1.], [1., 0.]])
+        a = {"points": points, "eyes": eyes}
+        b = {"points": points @ rotation.T * 3 + 15, "eyes": eyes @ rotation.T * 3 + 15}
+        self.assertAlmostEqual(fit.fit_score(a, b), 0)
+        b["points"][70] += [2, 4]
+        self.assertGreater(fit.fit_score(a, b), .01)
+
+    def test_identity_warp_samples_portrait_and_feathers_boundary(self):
+        rng = np.random.default_rng(11)
+        points = rng.uniform(18, 82, (106, 2))
+        face = {"points": points, "eyes": np.array([[35., 40.], [65., 40.]])}
+        gradient = np.zeros((100, 100, 3), dtype=np.uint8)
+        gradient[..., 0] = np.arange(100)[None, :]
+        gradient[..., 1] = np.arange(100)[:, None]
+        mapped, alpha = fit.image_warp(Image.fromarray(gradient), face, face, (100, 100))
+        self.assertAlmostEqual(float(mapped[50, 50, 0]), 50, delta=1)
+        self.assertAlmostEqual(float(mapped[50, 50, 1]), 50, delta=1)
+        self.assertEqual(alpha[0, 0], 0)
+        self.assertEqual(alpha[50, 50], 1)
+
+    def test_inverse_projection_preserves_alpha_and_eye_tiles(self):
+        atlas = Image.new("RGBA", (256, 256), (10, 20, 30, 42))
+        _, depth = fit.render_face(quad(), atlas, 128)
+        mapped = np.full((128, 128, 3), (200, 30, 40), dtype=np.uint8)
+        alpha = np.ones((128, 128), dtype=np.float32)
+        result, coverage = fit.project_atlas(atlas, mapped, alpha, quad(), depth)
+        self.assertEqual(result.getpixel((128, 128)), (200, 30, 40, 42))
+        self.assertEqual(result.getpixel((150, 40)), (10, 20, 30, 42))
+        self.assertEqual(coverage[40, 150], 0)
+
+    def test_shortlist_includes_requested_donor_outside_embedding_top_k(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "embeddings.npz"
+            np.savez(path, **{"tex:5": np.array([1., 0.]), "tex:22": np.array([0., 1.])})
+            entries = {fit.asset_hash(fit.preview.player_asset_name(pid, "h")): (0, 1)
+                       for pid in (5, 22)}
+            with patch.object(fit, "CACHE", path):
+                result = fit.shortlist(np.array([1., 0.]), entries, 1, [22])
+                self.assertEqual([pid for pid, _ in result], [5, 22])
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    fit.shortlist(np.array([1., 0.]), entries, 1, [999])
+
+    def test_hair_distance_handles_identical_and_empty_masks(self):
+        empty = np.zeros((4, 4), dtype=bool)
+        one = empty.copy()
+        one[0, 0] = True
+        self.assertEqual(fit.hair_distance(empty, empty), 0)
+        self.assertEqual(fit.hair_distance(one, one), 0)
+        self.assertEqual(fit.hair_distance(empty, one), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

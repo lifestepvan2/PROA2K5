@@ -682,8 +682,8 @@ def write_excel(
     The "ProA ID" column is the last column and gives a persistent player ID
     for portrait/face matching.
 
-    Team-aware OVR targets are fitted to actual attributes and validated before
-    applying permanent overrides. The returned report describes the unoverridden model.
+    Team-aware OVR targets are fitted and validated, then shooting is overwritten
+    from stats before permanent overrides. The report describes the unoverridden model.
     Within each team, players are sorted by pooled minutes per game descending. Teams over *max_players* are
     triaged first (triage_roster: fewest current-season minutes, then youngest, are dropped).
     """
@@ -701,7 +701,7 @@ def write_excel(
     if team_results is None:
         raise ValueError("Regular-season team results are required to generate ratings")
     generated, report = rate_rosters(selected, team_results, year)
-    print(f"  Ratings before overrides: median {report['median']:.2f}, "
+    print(f"  Shooting-adjusted ratings before overrides: median {report['median']:.2f}, "
           f"range {report['minimum']:.2f}..{report['maximum']:.2f}, >90: {report['above_90']}")
     for warning in report["warnings"]:
         print(f"  WARNING: {warning}")

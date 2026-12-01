@@ -70,10 +70,11 @@ iteration, not the unavoidable ISO copy/hash work.
 
 ### Stats-driven rating balance
 
-Ratings are now **OVR-first**, using only the requested season for player
-quality and skill inputs. Multi-season histories, pooled stats and signed PM
-remain available for the site and diagnostics, but historical PM, RPM and the
-old `80.25 + 1.8 * (OVR - 86)` quality curve no longer drive ratings.
+Ratings are **OVR-first**, using only the requested season for baseline player
+quality. A second pass maps shooting from actual season totals and may use
+historical three-point shooting. Pooled stats and signed PM remain available
+for the site and diagnostics, but historical PM, RPM and the old
+`80.25 + 1.8 * (OVR - 86)` quality curve no longer drive ratings.
 
 The stages are intentionally separate:
 
@@ -109,14 +110,18 @@ The stages are intentionally separate:
    retains playability floors, and synchronizes hidden Fastbreak with Speed.
    Neither fitted OVR coefficients nor workbook display formulas are changed.
    Emotion is deterministic from ProA ID, so identical inputs regenerate
-   identical ratings.
+   identical ratings. These are baseline attributes, before the shooting pass.
+6. **Shooting:** after baseline validation, overwrite qualifying shooting
+   attributes using the rules below. Do not refit OVR or change other attributes
+   to compensate; the resulting OVR drift is intentional. Manual overrides
+   still apply last.
 
 Tune the named constants at the top of `scripts/proa_rating_model.py`, not
 `data/overall_model.json`. Attribute shape and fitting are in
 `scripts/proa_attr_model.py`. The calibrator does not allocate fixed positional
 quotas or identify individual players by name.
 
-**Validation runs on generated attributes before manual overrides.** It checks
+**Hard acceptance validation runs on the baseline, before shooting.** It checks
 65..95 bounds, at most 15 players strictly above 90, rotation and youth limits,
 and team calibration. For league exports (six or more teams), it also checks a
 79..81 median and positional means within two points. Once all teams have 11+
@@ -124,6 +129,46 @@ games, the top two MPG players on each top-third team must reach 85.
 A team without anyone above 80 produces a warning (the soft requirement).
 Hard failures abort publication with an explicit calibration error. Future
 rosters that fail these checks need reviewed tuning, not hidden fallback ratings.
+The same checks are reported again after shooting, but departures produce
+explicit warnings, not a second fit or publication failure. Final OVR may
+therefore exceed 95 or move beyond the original team-average/youth bands.
+
+#### Shooting post-pass
+
+**Free Throws:** with at least **12 current-season FTA**, use
+`round(clamp(100 * FTM / FTA, 25, 99))`. There is no percentage bonus, historical
+blend or minimum-games gate. Below 12 attempts, retain the baseline attribute
+and report the reason. The 25..99 bounds match the workbook-to-roster writer;
+50 is not a stock-game FT floor (original NBA ratings include values below 50).
+Comparison against the pristine Europe roster supports approximately direct
+FT-percentage mapping: for 98 players with 200+ attempts in 2003/04, the fitted
+rating is `0.57 + 0.988 * FT%` (R-squared 0.922).
+
+**3pt Shot:** use the latest season at or before the requested year with
+**6+ games and 5+ total 3PA**, preferring the current season. Interpolate
+bilinearly in this table, using exact makes/attempts and `3PA / GP`; clamp inputs
+to the table edges, without extrapolation:
+
+| 3PA per game / 3P% | 0% | 20% | 30% | 40% | 50% |
+|---|---:|---:|---:|---:|---:|
+| 0.5 | 50 | 50 | 60 | 65 | 65 |
+| 1 | 50 | 55 | 65 | 70 | 75 |
+| 2.5 | 55 | 60 | 70 | 80 | 85 |
+| 5 | 55 | 65 | 75 | 95 | 99 |
+| 10 | 60 | 65 | 80 | 99 | 99 |
+
+If the immediately preceding calendar season also qualifies, blend its lookup
+rating with weight **0.4**:
+`round((primary_rating + 0.4 * previous_rating) / 1.4)`.
+Round only after blending. Do not skip calendar gaps to find a second season,
+and do not impose an age limit on the primary historical fallback. A genuine
+0% remains valid data. With one eligible season, use it alone; with none, retain
+the baseline attribute and report the reason. Positional shooting floors are
+not reapplied after this pass. Invalid historical counts raise an error rather
+than being silently treated as missing data.
+
+The thresholds, historical weight and table are named constants in
+`scripts/proa_rating_model.py`.
 
 Regenerate from cached HTML without forcing new downloads:
 
@@ -135,18 +180,28 @@ python build.py
 Close Excel first. Missing cache entries may still download; `--no-stats` is
 not compatible with OVR-first generation. An alternate positional output path
 can be supplied to `scrape.py` to preview without replacing the main workbook.
-The optional JSON report contains unoverridden target and predicted OVRs,
-current MPG, position means, team records/averages, and acceptance results.
+The optional JSON report's top-level summaries, `player_ratings[*].predicted`
+and `checks` describe the shooting-adjusted attributes, before manual overrides.
+`baseline` retains the strict pre-shooting acceptance report. Each final player
+entry also has `baseline_predicted`, `overall_delta` and `shooting`, including
+before/after attributes, source seasons, exact attempts/percentages, unrounded
+lookup ratings, blend weights and reasons for retaining baseline values.
 Permanent overrides apply afterward and may intentionally violate those bands.
 Ordinary builds consume existing workbook values and **do not regenerate ratings**.
 All OVR values are fitted predictions; in-game verification is still required.
 
-The 2026/27 cached-roster acceptance run, with corrected minutes-based triage and
+The pre-shooting 2026/27 cached-roster acceptance run, with corrected minutes-based triage and
 no overrides, generated 264 players: median **80.59**, range **68.26..94.01**,
 and **15 above 90**. Position means span **79.37..80.38**. All 18 teams have
 someone above 80; the strongest and weakest team averages are **85.00 / 75.01**.
 Alston is **89.57**, and Ikejiaku **71.76**. These are a validation snapshot,
 not per-player targets or hardcoded exceptions.
+
+On the same inputs, the shooting pass maps FT for **132** players and 3PT for
+**179**. Final median OVR is **80.98**, range **68.28..95.36**, with **17 above
+90**; positional averages span **79.31..80.56**. Baseline OVRs and all
+non-shooting attributes remain identical. The final upper-bound, elite-count
+and team-calibration departures are reported as intentional shooting drift.
 
 ### Created-player hair and completion status
 
@@ -219,8 +274,10 @@ The former alternate-headband build-byte setting is retained in
 created-player `Build` still overrides that byte.
 
 Edit **only `data/overrides.xlsx`** for permanent player corrections. Its `Overrides` sheet header
-contains informational `Team`, the unique lookup key `ProA ID`, and every player
-workbook column except the computed `Overall`. `Team` is ignored for matching
+contains informational `Team`, the unique lookup key `ProA ID`, and player
+workbook columns. An optional `Overall` column sets a target as described below;
+add a column headed exactly `Overall` to the `Overrides` sheet if it is missing.
+`Team` is ignored for matching
 and never transfers a player; overrides follow IDs across clubs/seasons.
 The existing CSV values were migrated without changing their meaning; automation
 never appends to or rewrites this file. `--overrides` also accepts an explicit
@@ -266,6 +323,26 @@ accessory values; legacy accessory bytes remain explicitly raw.
   Accessory selectors use the ranges and preset/raw-index meanings documented
   in [player record layout](player_record_layout.md#accessories-verified-in-game-through-the-memory-card).
   Height is metres; weight is kg.
+- `Overall` in an override file is a **target**, not a stored byte or a
+  replacement for the generated workbook's live formula. A nonblank target
+  rebuilds a basic position-and-physical archetype, preserving the existing
+  generated 3PT, FT and other hidden attributes; it fits the remaining visible
+  attributes to within 0.1 predicted OVR. This deliberately replaces the
+  player's stat- and age-shaped non-shooting attributes. Position, height and
+  weight overrides are used for that fit. Other individual overrides, including
+  3PT, FT and hidden attributes, apply afterward and may move the final OVR
+  away from the target. An explicit Speed override updates Fastbreak unless
+  Fastbreak is also explicitly overridden. The same behavior works for CSV
+  selected via `--overrides` and for the default XLSX.
+- Override targets are integers 25..99, but some targets cannot be reached with
+  the preserved shooting/hidden values and positional floors. An unreachable
+  target fails explicitly with the closest predicted OVR instead of silently
+  substituting one. A hidden `_OVR_Inputs` sheet preserves pre-override shooting
+  and hidden values across repeated applications; do not edit or remove it.
+  Edits to those cells in the roster workbook are detected on reapplication.
+  If individual shooting or hidden overrides were already applied before an
+  Overall target was first used, regenerate the workbook to restore the
+  generated values before applying the target.
 - Out-of-range, fractional integer and invalid-tier **numeric overrides**
   are adjusted to the nearest allowed value with a warning identifying the
   player and column (ties choose the lower value). The override file is not rewritten;

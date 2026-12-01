@@ -1,17 +1,19 @@
-"""OVR-first roster calibration. All quality inputs are from the requested season."""
+"""Current-season OVR calibration followed by a stats-based shooting pass."""
 from __future__ import annotations
 
 import math
+import re
 import statistics
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 
 if __package__:
-    from .proa_attr_model import PlayerContext, Ratings, build_ratings, player_context
+    from .proa_attr_model import ATTR_MIN, ATTR_MAX, PlayerContext, Ratings, build_ratings, player_context
     from .overall_data import player_extras
     from .overall_model import predict_overall
 else:
-    from proa_attr_model import PlayerContext, Ratings, build_ratings, player_context
+    from proa_attr_model import ATTR_MIN, ATTR_MAX, PlayerContext, Ratings, build_ratings, player_context
     from overall_data import player_extras
     from overall_model import predict_overall
 
@@ -28,6 +30,19 @@ PRODUCTION_Z_CAP = 2.0
 MAX_ABOVE_90 = 15
 POSITION_MEAN_SPREAD = 2.0
 MEDIAN_RANGE = (79.0, 81.0)
+
+FT_MIN_ATTEMPTS = 12
+THREE_MIN_GAMES, THREE_MIN_ATTEMPTS = 6, 5
+THREE_PREVIOUS_WEIGHT = 0.4
+THREE_PERCENTAGES = (0, 20, 30, 40, 50)
+THREE_ATTEMPTS_PER_GAME = (0.5, 1, 2.5, 5, 10)
+THREE_RATINGS = (
+    (50, 50, 60, 65, 65),
+    (50, 55, 65, 70, 75),
+    (55, 60, 70, 80, 85),
+    (55, 65, 75, 95, 99),
+    (60, 65, 80, 99, 99),
+)
 
 
 @dataclass
@@ -48,6 +63,19 @@ def _clamp(value: float, lower: float, upper: float) -> float:
     return max(lower, min(upper, value))
 
 
+def _validate_counts(totals: dict, keys: tuple[str, ...], description: str) -> None:
+    for key in keys:
+        value = totals.get(key)
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0 or int(value) != value):
+            raise ValueError(f"{description} {key}: invalid count {value!r}")
+    if totals["GP"] == 0 and any(totals[k] for k in keys if k != "GP"):
+        raise ValueError(f"{description}: counts recorded without games")
+    for made, attempts in (("FGM", "FGA"), ("3PM", "3PA"), ("FTM", "FTA")):
+        if made in keys and totals[made] > totals[attempts]:
+            raise ValueError(f"{description}: {made} exceeds {attempts}")
+
+
 def current_player(player: dict, year: int) -> RatedPlayer:
     """Do not substitute pooled career rates when this season is missing or sparse."""
     pid = int(player["proa_id"])
@@ -65,14 +93,8 @@ def current_player(player: dict, year: int) -> RatedPlayer:
             "FGM", "FGA", "3PM", "3PA", "FTM", "FTA")
     if totals is None:
         totals = dict.fromkeys(keys, 0)
-    for key in keys:
-        value = totals.get(key)
-        if (isinstance(value, bool) or not isinstance(value, (int, float))
-                or not math.isfinite(value) or value < 0 or int(value) != value):
-            raise ValueError(f"{pid}: invalid current-season {key}: {value!r}")
+    _validate_counts(totals, keys, f"{pid}: current-season")
     games, minutes = totals["GP"], totals["SEC"] / 60
-    if games == 0 and any(totals[k] for k in keys if k != "GP"):
-        raise ValueError(f"{pid}: current-season counts recorded without games")
     source = dict(player, games=games, minutes_total_sec=totals["SEC"])
     for name, key in (
         ("points_avg", "PTS"), ("rebounds_avg", "REB"), ("rebounds_off_avg", "OREB"),
@@ -82,8 +104,6 @@ def current_player(player: dict, year: int) -> RatedPlayer:
         source[name] = totals[key] / games if games else 0.0
     for name, made, attempts in (("fg_pct", "FGM", "FGA"), ("fg3_pct", "3PM", "3PA"),
                                   ("ft_pct", "FTM", "FTA")):
-        if totals[made] > totals[attempts]:
-            raise ValueError(f"{pid}: {made} exceeds {attempts}")
         source[name] = 100 * totals[made] / totals[attempts] if totals[attempts] else 0.0
     fouls = totals.get("FLS")
     if fouls is not None and (isinstance(fouls, bool) or not isinstance(fouls, (int, float))
@@ -97,6 +117,94 @@ def current_player(player: dict, year: int) -> RatedPlayer:
            - (totals["FGA"] - totals["FGM"]) - (totals["FTA"] - totals["FTM"]) - totals["TO"])
     efficiency = 20 * net / max(minutes, 10 * games, 1)
     return RatedPlayer(pid, ctx, minutes, efficiency)
+
+
+def three_point_rating(percentage: float, attempts_per_game: float) -> float:
+    """Bilinear lookup, clamped to the table edges; round only after season blending."""
+    if (not math.isfinite(percentage) or not 0 <= percentage <= 100
+            or not math.isfinite(attempts_per_game) or attempts_per_game < 0):
+        raise ValueError(f"Invalid three-point lookup inputs: {percentage}, {attempts_per_game}")
+
+    def bracket(value: float, grid: tuple[float, ...]) -> tuple[int, float]:
+        value = _clamp(value, grid[0], grid[-1])
+        i = min(bisect_right(grid, value) - 1, len(grid) - 2)
+        return i, (value - grid[i]) / (grid[i + 1] - grid[i])
+
+    x, dx = bracket(percentage, THREE_PERCENTAGES)
+    y, dy = bracket(attempts_per_game, THREE_ATTEMPTS_PER_GAME)
+    low = THREE_RATINGS[y][x] * (1 - dx) + THREE_RATINGS[y][x + 1] * dx
+    high = THREE_RATINGS[y + 1][x] * (1 - dx) + THREE_RATINGS[y + 1][x + 1] * dx
+    return low * (1 - dy) + high * dy
+
+
+def apply_shooting_ratings(player: dict, ratings: Ratings, year: int) -> dict:
+    """Overwrite shooting after OVR fitting; current_player has validated current history."""
+    history = player["history"]["seasons"]
+    label = f"{year}_{year + 1}"
+    current = history[label]["totals"] if label in history else {"FTM": 0, "FTA": 0}
+    attempts = current["FTA"]
+    percentage = 100 * current["FTM"] / attempts if attempts else None
+    ft_before = ratings["Free Throws"]
+    if percentage is not None and attempts >= FT_MIN_ATTEMPTS:
+        ratings["Free Throws"] = round(_clamp(percentage, ATTR_MIN, ATTR_MAX))
+    ft = {
+        "before": ft_before, "after": ratings["Free Throws"],
+        "applied": attempts >= FT_MIN_ATTEMPTS, "season": label,
+        "made": current["FTM"], "attempts": attempts, "percentage": percentage,
+        "reason": ("current-season FT percentage" if attempts >= FT_MIN_ATTEMPTS
+                   else f"fewer than {FT_MIN_ATTEMPTS} current-season FTA; baseline retained"),
+    }
+
+    seasons = {}
+    for season in history:
+        match = re.fullmatch(r"(\d{4})_(\d{4})", season) if isinstance(season, str) else None
+        if match is None or int(match[2]) != int(match[1]) + 1:
+            raise ValueError(f"{player['proa_id']}: invalid history season {season!r}")
+        if int(match[1]) <= year:
+            seasons[int(match[1])] = season
+
+    def eligible(start: int) -> dict | None:
+        if start not in seasons:
+            return None
+        season = history[seasons[start]]
+        totals = season.get("totals") if isinstance(season, dict) else None
+        if not isinstance(totals, dict):
+            raise ValueError(f"{player['proa_id']}: missing {seasons[start]} shooting totals")
+        _validate_counts(totals, ("GP", "3PM", "3PA"), f"{player['proa_id']}: {seasons[start]}")
+        if totals["GP"] < THREE_MIN_GAMES or totals["3PA"] < THREE_MIN_ATTEMPTS:
+            return None
+        percentage = 100 * totals["3PM"] / totals["3PA"]
+        volume = totals["3PA"] / totals["GP"]
+        return {
+            "season": seasons[start], "games": totals["GP"], "made": totals["3PM"],
+            "attempts": totals["3PA"], "percentage": percentage, "attempts_per_game": volume,
+            "rating": three_point_rating(percentage, volume),
+        }
+
+    sources = []
+    for start in sorted(seasons, reverse=True):
+        primary = eligible(start)
+        if primary is not None:
+            sources.append(dict(primary, weight=1.0))
+            previous = eligible(start - 1)
+            if previous is not None:
+                sources.append(dict(previous, weight=THREE_PREVIOUS_WEIGHT))
+            break
+    three_before = ratings["3pt Shot"]
+    if sources:
+        ratings["3pt Shot"] = round(sum(s["rating"] * s["weight"] for s in sources)
+                                    / sum(s["weight"] for s in sources))
+    return {
+        "Free Throws": ft,
+        "3pt Shot": {
+            "before": three_before, "after": ratings["3pt Shot"],
+            "applied": bool(sources), "sources": sources,
+            "reason": ("eligible season lookup with previous-season blend" if len(sources) == 2
+                       else "eligible season lookup; no eligible previous calendar season" if sources
+                       else f"no season with {THREE_MIN_GAMES}+ games and "
+                            f"{THREE_MIN_ATTEMPTS}+ 3PA; baseline retained"),
+        },
+    }
 
 
 def assign_targets(teams: dict[int, list[RatedPlayer]], results: dict[int, dict]) -> dict[int, float]:
@@ -166,9 +274,8 @@ def assign_targets(teams: dict[int, list[RatedPlayer]], results: dict[int, dict]
     return anchors
 
 
-def validate_ratings(teams: dict[int, list[RatedPlayer]], anchors: dict[int, float],
-                     results: dict[int, dict]) -> dict:
-    """Report actual predicted attributes before overrides; reject hard acceptance failures."""
+def _rating_report(teams: dict[int, list[RatedPlayer]], anchors: dict[int, float],
+                   results: dict[int, dict]) -> dict:
     players = [p for team in teams.values() for p in team]
     values = [p.overall for p in players]
     positions = {pos: statistics.mean(p.overall for p in players if p.ctx.position == pos)
@@ -206,10 +313,18 @@ def validate_ratings(teams: dict[int, list[RatedPlayer]], anchors: dict[int, flo
             str(p.pid): {"target": p.target, "predicted": p.overall, "mpg": p.ctx.mpg,
                          "score": p.score, "position": p.ctx.position} for p in players},
     }
-    failed = [name for name, passed in checks.items() if not passed]
+    return report
+
+
+def validate_ratings(teams: dict[int, list[RatedPlayer]], anchors: dict[int, float],
+                     results: dict[int, dict]) -> dict:
+    """Reject baseline acceptance failures before the intentional shooting adjustments."""
+    report = _rating_report(teams, anchors, results)
+    failed = [name for name, passed in report["checks"].items() if not passed]
     if failed:
         raise ValueError(f"Generated rating acceptance failed: {', '.join(failed)}; "
-                         f"median={median:.2f}, range={min(values):.2f}..{max(values):.2f}, "
+                         f"median={report['median']:.2f}, "
+                         f"range={report['minimum']:.2f}..{report['maximum']:.2f}, "
                          f">90={report['above_90']}. Tune proa_rating_model calibration, not OVR weights.")
     return report
 
@@ -232,4 +347,27 @@ def rate_rosters(rosters: dict[int, list[dict]], results: dict[int, dict],
         if overall is None or not math.isfinite(overall):
             raise ValueError(f"{p.pid}: missing fitted Overall prediction")
         p.overall = overall
-    return {p.pid: p.ratings for p in players}, validate_ratings(teams, anchors, results)
+    baseline = validate_ratings(teams, anchors, results)
+    baseline["stage"] = "baseline"
+    source_players = {int(p["proa_id"]): p for team in rosters.values() for p in team}
+    shooting = {}
+    for p in players:
+        shooting[p.pid] = apply_shooting_ratings(source_players[p.pid], p.ratings, year)
+        overall = predict_overall(p.ctx.position, p.ratings, p.ctx.height_m, p.ctx.weight_kg,
+                                  player_extras(p.ratings, p.ratings))
+        if overall is None or not math.isfinite(overall):
+            raise ValueError(f"{p.pid}: missing shooting-adjusted Overall prediction")
+        p.overall = overall
+    report = _rating_report(teams, anchors, results)
+    report["stage"] = "shooting_adjusted"
+    report["baseline"] = baseline
+    report["warnings"] += [f"Baseline: {message}" for message in baseline["warnings"]]
+    report["warnings"] += [
+        f"Shooting-adjusted OVR departs from baseline acceptance: {name} (not refitted)"
+        for name, passed in report["checks"].items() if not passed
+    ]
+    for p in players:
+        before = baseline["player_ratings"][str(p.pid)]["predicted"]
+        report["player_ratings"][str(p.pid)].update(
+            baseline_predicted=before, overall_delta=p.overall - before, shooting=shooting[p.pid])
+    return {p.pid: p.ratings for p in players}, report

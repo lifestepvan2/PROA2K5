@@ -1,0 +1,389 @@
+"""Experimental landmark-based portrait fitting for the offline head viewer.
+
+    python scripts\\fit_player_face.py --iso-source PRISTINE.iso --portrait PHOTO.png --out NEW_FOLDER
+
+The output is a preview and editable atlas, not an ISO patch or a trained model.
+InsightFace's existing buffalo_l model and the existing embedding cache are required.
+"""
+import argparse
+import hashlib
+import json
+import math
+import struct
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy.spatial import Delaunay, QhullError
+
+import face_embed
+import preview_player_head as preview
+from inventory_lettering_iso import asset_hash
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ROOT / "data" / "face_match" / "embeddings.npz"
+
+
+def detect(image: Image.Image) -> dict:
+    rgb = np.asarray(image.convert("RGB"))
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    padding = max(bgr.shape[:2]) // 2
+    padded = cv2.copyMakeBorder(bgr, padding, padding, padding, padding,
+                                cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    faces = face_embed.app().get(padded)
+    if len(faces) != 1:
+        raise ValueError(f"Expected one detectable face; found {len(faces)}")
+    face = faces[0]
+    points = np.asarray(face.landmark_2d_106, dtype=np.float64) - padding
+    eyes = np.asarray(face.kps[:2], dtype=np.float64) - padding
+    if points.shape != (106, 2) or not np.isfinite(points).all() or np.linalg.norm(eyes[1] - eyes[0]) < 8:
+        raise ValueError("Invalid or too-small dense face landmarks")
+    return {"points": points, "eyes": eyes, "embedding": np.asarray(face.normed_embedding),
+            "pose": np.asarray(face.pose, dtype=float), "score": float(face.det_score)}
+
+
+def aligned(points: np.ndarray, eyes: np.ndarray) -> np.ndarray:
+    delta = eyes[1] - eyes[0]
+    scale = np.linalg.norm(delta)
+    if scale < 1:
+        raise ValueError("Eye landmarks are too close")
+    rotation = np.array([[delta[0], delta[1]], [-delta[1], delta[0]]]) / scale
+    return (points - eyes.mean(axis=0)) @ rotation.T / scale
+
+
+def fit_score(target: dict, donor: dict) -> float:
+    a = aligned(target["points"], target["eyes"])
+    b = aligned(donor["points"], donor["eyes"])
+    return float(np.sqrt(np.mean(np.sum((a - b) ** 2, axis=1))))
+
+
+def hair_mask(image: Image.Image, face: dict) -> np.ndarray:
+    """Approximate dark-hair silhouette in eye-aligned portrait coordinates."""
+    eyes = face["eyes"]
+    delta = eyes[1] - eyes[0]
+    scale = np.linalg.norm(delta)
+    if scale < 1:
+        raise ValueError("Eye landmarks are too close for hair analysis")
+    right = delta / scale
+    down = np.array([-right[1], right[0]])
+    center = eyes.mean(axis=0)
+    xx, yy = np.meshgrid(np.linspace(-1.3, 1.3, 80), np.linspace(-2.2, -.3, 64))
+    coords = center + scale * (xx[..., None] * right + yy[..., None] * down)
+    rgb = np.asarray(image.convert("RGB"))
+    sample = cv2.remap(rgb, coords[..., 0].astype(np.float32), coords[..., 1].astype(np.float32),
+                       cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
+    skin_coords = center + scale * np.array([-.35 * right + .6 * down, .35 * right + .6 * down])
+    sx = np.clip(np.rint(skin_coords[:, 0]).astype(int), 0, rgb.shape[1] - 1)
+    sy = np.clip(np.rint(skin_coords[:, 1]).astype(int), 0, rgb.shape[0] - 1)
+    skin = cv2.cvtColor(rgb[sy, sx].reshape(1, 2, 3), cv2.COLOR_RGB2GRAY).mean()
+    gray = cv2.cvtColor(sample, cv2.COLOR_RGB2GRAY)
+    return gray < min(170, max(25, skin - 30))
+
+
+def hair_distance(a: np.ndarray, b: np.ndarray) -> float:
+    if a.shape != b.shape:
+        raise ValueError("Hair mask dimensions differ")
+    union = np.count_nonzero(a | b)
+    return 0.0 if not union else 1 - np.count_nonzero(a & b) / union
+
+
+def projection(part: dict, size: int, angles: tuple[float, float] = (0, 0)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    positions = np.asarray(part["positions"], dtype=float)
+    if angles != (0, 0):
+        pitch, yaw = np.radians(angles)
+        positions = positions - 32768
+        x, y, z = positions.T
+        rx = np.cos(yaw) * x + np.sin(yaw) * z
+        rz = -np.sin(yaw) * x + np.cos(yaw) * z
+        positions = np.column_stack((rx, np.cos(pitch) * y - np.sin(pitch) * rz,
+                                     np.sin(pitch) * y + np.cos(pitch) * rz))
+    lo, hi = positions.min(axis=0), positions.max(axis=0)
+    span = max(hi[0] - lo[0], hi[1] - lo[1])
+    if span <= 0:
+        raise ValueError("Degenerate face surface")
+    scale = size * .82 / span
+    center = (lo + hi) / 2
+    return (positions,
+            np.column_stack((size / 2 + (positions[:, 0] - center[0]) * scale,
+                             size / 2 - (positions[:, 1] - center[1]) * scale)),
+            (np.asarray(part["uvs"], dtype=float) - 32768) / 8192)
+
+
+def render_face(part: dict, atlas: Image.Image, size: int = 512, *,
+                angles: tuple[float, float] = (0, 0)) -> tuple[Image.Image, np.ndarray]:
+    """Render the front-most face surfaces and record their unwrapped native UVs."""
+    positions, projected, uvs = projection(part, size, angles)
+    triangles = np.asarray(part["triangles"], dtype=np.int32)
+    if len(triangles) == 0:
+        raise ValueError("Empty or degenerate face surface")
+    depth = np.full((size, size), -np.inf)
+    uvmap = np.full((size, size, 2), np.nan, dtype=np.float32)
+    for tri in triangles:
+        coords = projected[tri]
+        x0, y0 = np.maximum(np.floor(coords.min(axis=0)).astype(int), 0)
+        x1, y1 = np.minimum(np.ceil(coords.max(axis=0)).astype(int), size - 1)
+        if x1 < x0 or y1 < y0:
+            continue
+        x, y = np.meshgrid(np.arange(x0, x1 + 1) + .5, np.arange(y0, y1 + 1) + .5)
+        a, b, c = coords
+        den = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+        if abs(den) < 1e-8:
+            continue
+        wa = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / den
+        wb = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / den
+        wc = 1 - wa - wb
+        z = wa * positions[tri[0], 2] + wb * positions[tri[1], 2] + wc * positions[tri[2], 2]
+        region = depth[y0:y1 + 1, x0:x1 + 1]
+        visible = (wa >= 0) & (wb >= 0) & (wc >= 0) & (z > region)
+        region[visible] = z[visible]
+        uvregion = uvmap[y0:y1 + 1, x0:x1 + 1]
+        for axis in (0, 1):
+            values = wa * uvs[tri[0], axis] + wb * uvs[tri[1], axis] + wc * uvs[tri[2], axis]
+            uvregion[..., axis][visible] = values[visible]
+    present = np.isfinite(uvmap[..., 0])
+    xy = np.where(present[..., None], uvmap, 0)
+    texture = np.asarray(atlas.convert("RGB"))
+    sampled = cv2.remap(texture, (xy[..., 0] * texture.shape[1]).astype(np.float32),
+                        (xy[..., 1] * texture.shape[0]).astype(np.float32),
+                        cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+    sampled[~present] = (240, 240, 240)
+    return Image.fromarray(sampled), depth
+
+
+def forehead(points: np.ndarray, eyes: np.ndarray) -> np.ndarray:
+    """Extrapolate a short forehead strip above the detected eyebrows."""
+    brow = points[np.r_[43:52, 97:106]]
+    left, right = brow[:, 0].min(), brow[:, 0].max()
+    top = np.percentile(brow[:, 1], 15) - .45 * np.linalg.norm(eyes[1] - eyes[0])
+    return np.column_stack((np.linspace(left, right, 7), np.full(7, top)))
+
+
+def image_warp(image: Image.Image, target: dict, donor: dict, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Map the portrait to the donor's projected landmark triangles."""
+    source = np.vstack((target["points"], forehead(target["points"], target["eyes"])))
+    dest = np.vstack((donor["points"], forehead(donor["points"], donor["eyes"])))
+    if not np.isfinite(source).all() or not np.isfinite(dest).all():
+        raise ValueError("Non-finite landmarks")
+    try:
+        triangulation = Delaunay(dest)
+    except QhullError as error:
+        raise ValueError("Cannot triangulate donor face landmarks") from error
+    height, width = shape
+    mapx = np.full((height, width), -1, dtype=np.float32)
+    mapy = np.full((height, width), -1, dtype=np.float32)
+    for indices in triangulation.simplices:
+        triangle = dest[indices]
+        x0, y0 = np.maximum(np.floor(triangle.min(axis=0)).astype(int), 0)
+        x1, y1 = np.minimum(np.ceil(triangle.max(axis=0)).astype(int), (width - 1, height - 1))
+        if x1 < x0 or y1 < y0:
+            continue
+        x, y = np.meshgrid(np.arange(x0, x1 + 1) + .5, np.arange(y0, y1 + 1) + .5)
+        a, b, c = triangle
+        den = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+        if abs(den) < 1e-8:
+            continue
+        wa = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / den
+        wb = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / den
+        wc = 1 - wa - wb
+        inside = (wa >= 0) & (wb >= 0) & (wc >= 0)
+        for out, axis in ((mapx, 0), (mapy, 1)):
+            values = wa * source[indices[0], axis] + wb * source[indices[1], axis] + wc * source[indices[2], axis]
+            region = out[y0:y1 + 1, x0:x1 + 1]
+            region[inside] = values[inside]
+    rgb = np.asarray(image.convert("RGB"))
+    valid = (mapx >= 0) & (mapy >= 0) & (mapx < rgb.shape[1] - 1) & (mapy < rgb.shape[0] - 1)
+    mapped = cv2.remap(rgb, mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    alpha = np.minimum(cv2.distanceTransform(valid.astype(np.uint8), cv2.DIST_L2, 5) / 10, 1)
+    return mapped, alpha
+
+
+def project_atlas(atlas: Image.Image, mapped: np.ndarray, alpha: np.ndarray,
+                  part: dict, depth: np.ndarray, *,
+                  angles: tuple[float, float] = (0, 0)) -> tuple[Image.Image, np.ndarray]:
+    """Rasterize native UV triangles and sample the visible front projection."""
+    original = np.asarray(atlas.convert("RGBA")).copy()
+    height, width = original.shape[:2]
+    if (width, height) != (256, 256):
+        raise ValueError("Only 256x256 NBA face atlases are supported")
+    if depth.shape[0] != depth.shape[1] or alpha.shape != depth.shape or mapped.shape[:2] != depth.shape:
+        raise ValueError("Projection dimensions differ")
+    positions, screen, uv = projection(part, depth.shape[0], angles)
+    colors = np.zeros((height, width, 3), dtype=float)
+    alpha_sum = np.zeros((height, width), dtype=float)
+    weight_sum = np.zeros((height, width), dtype=float)
+    tolerance = max(1.0, np.ptp(positions[:, 2]) * .015)
+    for tri in part["triangles"]:
+        p = positions[list(tri)]
+        normal = np.cross(p[1] - p[0], p[2] - p[0])
+        length = np.linalg.norm(normal)
+        facing = abs(normal[2]) / length if length else 0
+        if facing < .08:
+            continue
+        tex = uv[list(tri)]
+        for tile_y in range(math.floor(tex[:, 1].min()), math.floor(tex[:, 1].max()) + 1):
+            for tile_x in range(math.floor(tex[:, 0].min()), math.floor(tex[:, 0].max()) + 1):
+                triangle = (tex - (tile_x, tile_y)) * (width, height)
+                x0, y0 = np.maximum(np.floor(triangle.min(axis=0)).astype(int), 0)
+                x1, y1 = np.minimum(np.ceil(triangle.max(axis=0)).astype(int), (width - 1, height - 1))
+                if x1 < x0 or y1 < y0:
+                    continue
+                x, y = np.meshgrid(np.arange(x0, x1 + 1) + .5, np.arange(y0, y1 + 1) + .5)
+                a, b, c = triangle
+                den = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+                if abs(den) < 1e-8:
+                    continue
+                wa = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / den
+                wb = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / den
+                wc = 1 - wa - wb
+                sx = wa * screen[tri[0], 0] + wb * screen[tri[1], 0] + wc * screen[tri[2], 0]
+                sy = wa * screen[tri[0], 1] + wb * screen[tri[1], 1] + wc * screen[tri[2], 1]
+                ix, iy = np.floor(sx).astype(int), np.floor(sy).astype(int)
+                valid = ((wa >= 0) & (wb >= 0) & (wc >= 0)
+                         & (ix >= 0) & (iy >= 0) & (ix < depth.shape[1]) & (iy < depth.shape[0]))
+                safe_x = np.clip(ix, 0, depth.shape[1] - 1)
+                safe_y = np.clip(iy, 0, depth.shape[0] - 1)
+                z = wa * p[0, 2] + wb * p[1, 2] + wc * p[2, 2]
+                valid &= np.abs(depth[safe_y, safe_x] - z) <= tolerance
+                if not valid.any():
+                    continue
+                mx, my = (sx - .5).astype(np.float32), (sy - .5).astype(np.float32)
+                opacity = cv2.remap(alpha, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+                sample = cv2.remap(mapped, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+                weight = valid * facing
+                weighted_alpha = weight * opacity
+                alpha_sum[y0:y1 + 1, x0:x1 + 1] += weighted_alpha
+                weight_sum[y0:y1 + 1, x0:x1 + 1] += weight
+                colors[y0:y1 + 1, x0:x1 + 1] += sample * weighted_alpha[..., None]
+    coverage = np.zeros_like(alpha_sum)
+    np.divide(alpha_sum, weight_sum, out=coverage, where=weight_sum > 0)
+    # Keep the separate eye/teeth/mouth tiles until their mapping is validated.
+    coverage[:100, 128:] = 0
+    if not np.any(coverage > .1):
+        raise ValueError("Portrait projection did not cover the atlas")
+    rgb = np.zeros_like(colors)
+    np.divide(colors, alpha_sum[..., None], out=rgb, where=alpha_sum[..., None] > 0)
+    original[..., :3] = np.clip(np.rint(rgb * coverage[..., None]
+                                           + original[..., :3] * (1 - coverage[..., None])), 0, 255).astype(np.uint8)
+    return Image.fromarray(original), coverage
+
+
+def shortlist(embedding: np.ndarray, entries: dict, limit: int, include: list[int]) -> list[tuple[int, float]]:
+    if not 1 <= limit <= 479:
+        raise ValueError("Candidate count must be in 1..479")
+    with np.load(CACHE) as cache:
+        values = [(int(key[4:]), float(embedding @ cache[key])) for key in cache.files
+                  if key.startswith("tex:") and asset_hash(preview.player_asset_name(int(key[4:]), "h")) in entries]
+    scores = dict(values)
+    missing = [pid for pid in include if pid not in scores]
+    if missing:
+        raise ValueError(f"Included PIDs missing from embedding cache or ISO: {missing}")
+    best = sorted(values, key=lambda row: (-row[1], row[0]))[:limit]
+    selected = {pid for pid, _ in best}
+    return best + [(pid, scores[pid]) for pid in include if pid not in selected]
+
+
+def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
+        include: list[int] | None = None, selected_pid: int | None = None,
+        hair_weight: float = .05) -> dict:
+    if output.exists():
+        raise ValueError(f"Output already exists: {output}")
+    if not math.isfinite(hair_weight) or not 0 <= hair_weight <= 1:
+        raise ValueError("Hair weight must be in 0..1")
+    with Image.open(portrait_path) as file:
+        portrait = Image.new("RGB", file.size, "white")
+        rgba = file.convert("RGBA")
+        portrait.paste(rgba, mask=rgba.getchannel("A"))
+    target = detect(portrait)
+    target_hair = hair_mask(portrait, target)
+    candidates = []
+    failures = []
+    with source.open("rb") as stream:
+        entries = preview.read_archive(stream, verify_hash=False)
+        required = list(dict.fromkeys((include or []) + ([selected_pid] if selected_pid is not None else [])))
+        chosen = shortlist(target["embedding"], entries, limit, required)
+        for pid, similarity in chosen:
+            try:
+                _, package = preview.read_asset(stream, entries, preview.player_asset_name(pid, "h"))
+                found = preview.resources(package)
+                parts = preview.scene_parts(*found[b"SCNE", "hihead"][:2])
+                face = next(part for part in parts if part["material"] == "face")
+                atlas = preview.texture(found[b"TXTR", "face"], None, "face")
+                rendered, depth = render_face(face, atlas)
+                landmarks = detect(rendered)
+                angles = (0.0, 0.0)
+                if max(abs(target["pose"][0]), abs(target["pose"][1])) > 12:
+                    angles = (float(np.clip(-(target["pose"][0] - landmarks["pose"][0]), -50, 50)),
+                              float(np.clip((target["pose"][1] - landmarks["pose"][1]) / 1.2, -50, 50)))
+                    rendered, depth = render_face(face, atlas, angles=angles)
+                    landmarks = detect(rendered)
+                candidates.append({"pid": pid, "embedding_similarity": similarity,
+                                   "landmark_error": fit_score(target, landmarks), "render": rendered,
+                                   "atlas": atlas, "depth": depth, "face": face, "landmarks": landmarks,
+                                   "angles": angles,
+                                   "hair_error": hair_distance(target_hair, hair_mask(rendered, landmarks))})
+            except (ValueError, KeyError, struct.error) as error:
+                failures.append({"pid": pid, "error": str(error)})
+    if not candidates:
+        raise ValueError(f"No candidate faces could be fitted: {failures}")
+    candidates.sort(key=lambda row: (row["landmark_error"] + hair_weight * row["hair_error"], row["pid"]))
+    if selected_pid is not None:
+        matches = [row for row in candidates if row["pid"] == selected_pid]
+        if not matches:
+            raise ValueError(f"Selected PID {selected_pid} was not fitted; include it in the shortlist")
+        best = matches[0]
+    else:
+        best = candidates[0]
+    mapped, alpha = image_warp(portrait, target, best["landmarks"], best["depth"].shape)
+    atlas, coverage = project_atlas(best["atlas"], mapped, alpha, best["face"], best["depth"],
+                                    angles=best["angles"])
+    output.mkdir(parents=True)
+    atlas_path = output / "fitted_face.png"
+    atlas.save(atlas_path)
+    Image.fromarray(np.uint8(np.clip(coverage * 255, 0, 255))).save(output / "atlas_coverage.png")
+    Image.fromarray(target_hair.astype(np.uint8) * 255).save(output / "portrait_hair_mask.png")
+    sheet = Image.new("RGB", (4 * 256, math.ceil(len(candidates) / 4) * 280), "white")
+    draw = ImageDraw.Draw(sheet)
+    for i, row in enumerate(candidates):
+        x, y = (i % 4) * 256, (i // 4) * 280
+        sheet.paste(row["render"].resize((256, 256)), (x, y + 24))
+        draw.text((x + 4, y + 4), f"PID {row['pid']}  shape {row['landmark_error']:.3f}  hair {row['hair_error']:.2f}", fill="black")
+    sheet.save(output / "candidates.png")
+    report = {"portrait": str(portrait_path.resolve()), "portrait_sha256": hashlib.sha256(portrait_path.read_bytes()).hexdigest(),
+              "selected_pid": best["pid"], "selection": "explicit" if selected_pid is not None else "landmark and hair error",
+              "hair_weight": hair_weight, "portrait_hair_mask_fraction": float(target_hair.mean()),
+              "projection_pitch_yaw_degrees": best["angles"],
+              "portrait_pose_estimate": target["pose"].tolist(), "portrait_detection_score": target["score"],
+              "candidates": [{k: row[k] for k in ("pid", "embedding_similarity", "landmark_error", "hair_error")}
+                             for row in candidates], "failures": failures,
+              "limitations": ["Unverified front projection, UV wrapping, visibility, expression and hair.",
+                              "Separate eye/teeth/mouth tiles retain the donor's appearance.",
+                              "Hair similarity is a tentative dark-pixel silhouette heuristic, not hairstyle recognition.",
+                              "Not an ISO patch; untouched atlas regions retain donor appearance.",
+                              "Embedding shortlist is not an exhaustive mesh search."]}
+    (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    preview.export(source, best["pid"], "h", output / "preview", face_override=atlas_path)
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--iso-source", type=Path, required=True)
+    parser.add_argument("--portrait", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--candidates", type=int, default=12, help="Number shortlisted by existing face embeddings")
+    parser.add_argument("--include-pid", type=int, action="append", default=[], help="Also test this donor PID")
+    parser.add_argument("--select-pid", type=int, help="Choose an included/tested PID instead of the best landmark score")
+    parser.add_argument("--hair-weight", type=float, default=.05, help="Weight for experimental dark-hair silhouette distance (0 disables)")
+    args = parser.parse_args()
+    try:
+        report = run(args.iso_source, args.portrait, args.out, limit=args.candidates,
+                     include=args.include_pid, selected_pid=args.select_pid, hair_weight=args.hair_weight)
+        print(json.dumps(report, indent=2))
+        print(f"Open {args.out / 'preview' / 'index.html'}")
+    except (OSError, ValueError, struct.error) as error:
+        parser.exit(1, f"ERROR: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

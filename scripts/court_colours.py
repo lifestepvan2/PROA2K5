@@ -53,16 +53,24 @@ def default_controls(arena: dict) -> dict:
 def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
     roles = profile(arena)
     transparent = {field for field in ("primary", "secondary") if controls[field] == "alpha"}
-    if transparent and (arena["slot"] != 18 or arena["asset"] != "s018.iff"):
-        raise ValueError(f"Slot {arena['slot']:03}: court alpha is only verified for slot 018")
+    alpha_profiles = {
+        16: {"asset": "s016.iff", "primary": [12], "secondary": [11], "supported": {"primary", "secondary"}},
+        18: {"asset": "s018.iff", "primary": [0], "secondary": [17], "supported": {"primary", "secondary"}},
+    }
+    alpha_profile = alpha_profiles.get(arena["slot"])
+    if transparent and (alpha_profile is None or arena["asset"] != alpha_profile["asset"]
+                        or not transparent <= alpha_profile["supported"]):
+        raise ValueError(f"Slot {arena['slot']:03}: court alpha is not supported for {', '.join(sorted(transparent))}")
     if controls["mode"] == "original":
         return source, roles
     if controls["mode"] != "recolour":
         raise ValueError("Unsupported court mode")
     if transparent and (digest(source) != arena["decoded_sha256"]
-                        or roles["primary_materials"] != [0] or roles["secondary_materials"] != [17]
+                        or roles["primary_materials"] != alpha_profile["primary"]
+                        or roles["secondary_materials"] != alpha_profile["secondary"]
+                        or arena["shared_floor_paint_material_indices"]
                         or arena["filled_circle_masks"] or arena["indexed_apron"]):
-        raise ValueError("Slot 018: court alpha requires the verified original floor layout")
+        raise ValueError(f"Slot {arena['slot']:03}: court alpha requires the verified original floor layout")
     colours = {field: bytes(parse_hex(controls[field])) for field in ("primary", "secondary", "lines")
                if field not in transparent}
     target = bytearray(source)
@@ -91,7 +99,7 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
             raise ValueError("Slot 018: unexpected apron material")
         change(0x1050, struct.pack("<I", 2))
     if "secondary" in transparent:
-        change(arena["materials"][17]["rgba_offset"] + 3, b"\0")
+        change(arena["materials"][alpha_profile["secondary"][0]]["rgba_offset"] + 3, b"\0")
     masks = arena["line_masks"] + arena["filled_circle_masks"]
     if {mask["descriptor_offset"] for mask in arena["line_masks"]} & {
             mask["descriptor_offset"] for mask in arena["filled_circle_masks"]}:
@@ -132,7 +140,7 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
             change(arena["materials"][index]["rgba_offset"] + 3, b"\xff")
     for entry in arena["materials"]:
         offset = entry["rgba_offset"] + 3
-        expected_alpha = (0 if "secondary" in transparent and entry["index"] == 17 else
+        expected_alpha = (0 if "secondary" in transparent and entry["index"] in alpha_profile["secondary"] else
                           255 if "secondary" not in transparent and entry["index"] in roles["opaque_zone_materials"]
                           else source[offset])
         if target[offset] != expected_alpha:
