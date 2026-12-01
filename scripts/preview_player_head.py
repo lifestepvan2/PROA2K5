@@ -50,7 +50,7 @@ def resources(package: bytes) -> dict[tuple[bytes, str], tuple[bytes, int, int]]
     return result
 
 
-def scene_parts(data: bytes, system: int) -> list[dict]:
+def scene_streams(data: bytes, system: int) -> list[tuple[str, int, int]]:
     root = relative(data, 20, system)
     if root + 52 > system:
         raise ValueError("Truncated player scene")
@@ -68,7 +68,7 @@ def scene_parts(data: bytes, system: int) -> list[dict]:
     table = relative(data, mesh + 108, system)
     if not count or table + count * 24 > system:
         raise ValueError("Invalid player mesh parts")
-    parts = []
+    streams = []
     for index in range(count):
         record = table + 24 * index
         size, material = struct.unpack_from("<II", data, record + 4)
@@ -82,11 +82,17 @@ def scene_parts(data: bytes, system: int) -> list[dict]:
         start = relative(data, record, system)
         if not size or start + size > system:
             raise ValueError(f"Invalid {name} vertex stream")
-        positions, uvs, triangles = textured_surface(data[start:start + size])
-        parts.append({"material": {"face": "face", "neck_mat": "neck", "hair": "hair"}[name],
-                      "positions": positions, "uvs": uvs, "triangles": triangles})
-    if sum(part["material"] == "face" for part in parts) != 1:
+        streams.append(({"face": "face", "neck_mat": "neck", "hair": "hair"}[name], start, size))
+    if sum(name == "face" for name, _, _ in streams) != 1:
         raise ValueError("Expected exactly one face part")
+    return streams
+
+
+def scene_parts(data: bytes, system: int) -> list[dict]:
+    parts = []
+    for name, start, size in scene_streams(data, system):
+        positions, uvs, triangles = textured_surface(data[start:start + size])
+        parts.append({"material": name, "positions": positions, "uvs": uvs, "triangles": triangles})
     return parts
 
 

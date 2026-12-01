@@ -196,6 +196,17 @@ an earlier source position. This identifies where a position edit must be
 made without rebuilding copy lists. It does not interpret the associated
 transform/animation metadata or prove runtime behavior.
 
+The experimental `native_face_geometry.py` API edits those position bytes
+only, rejects conflicting values for copied output slots, and verifies that
+the UVs, output topology and copy provenance survive. It recompresses the
+individual scene with checked in-place decoding; other package chunks are
+preserved. Offline +1-X probes round-tripped both home and away for PID 22
+and 754 high heads and PID 5's individual low head. This is a structural
+test only: it does not recalculate normals or validate skinning, scratch
+allocation behavior, seams, animation, or game rendering. A changed package
+may change size and **must not** be written at an old ISO offset without
+archive repacking. No shared fallback scene is edited.
+
 ## Offline head preview
 
 The experimental viewer requires Python and the project's existing Pillow and
