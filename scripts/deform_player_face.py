@@ -149,7 +149,8 @@ def embed_face(asset: bytes, master: Image.Image) -> tuple[bytes, dict]:
     if master.getchannel("A").tobytes() != original_image.getchannel("A").tobytes():
         raise ValueError("Face atlas alpha differs from this player package")
     encoded, quality, _ = native_texture.encode(
-        original, system, video, descriptor, [descriptor], master, preserve_transparent_rgb=True)
+        original, system, video, descriptor, [descriptor], master,
+        preserve_transparent_rgb=True, refine_palette=True)
     patched, storage = player_texture_iso.replace_video(
         asset, "face", encoded[system:], repack_archive=True)
     if player_texture_iso.texture_resource(patched, "face")[2] != encoded:

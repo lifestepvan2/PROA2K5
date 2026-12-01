@@ -432,7 +432,10 @@ browser preview. The tool refuses mismatched original high-head scenes.
 Add `--embed-face` to encode it into both experimental packages and preview
 the resulting encoded home texture. The atlas must match each package's
 dimensions and alpha exactly. Encoding preserves zero-alpha RGB where
-possible, reports quantization error, and checks decoded readback. This does
+possible, refines the palette within each exact-alpha group, reports
+quantization error, and checks decoded readback. For the Bretzel probe,
+visible RGB RMSE fell from 7.80 to 6.62 on the 0–255 scale with exact PS2
+alpha; that is an encoding metric, not a visual quality guarantee. This does
 not modify the ISO or workspace; skin-tone automation and workspace edits
 are not combined with this experiment and need an explicit precedence before
 any build integration. For a Bretzel/PID-754 probe, 1,259 output slots changed and maximum

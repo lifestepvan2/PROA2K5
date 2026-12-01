@@ -17,7 +17,8 @@ def display(image: dict) -> Image.Image:
     return Image.fromarray(rgba)
 
 
-def quantize_vectors(vectors: np.ndarray, colors: int, *, exact_alpha: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def quantize_vectors(vectors: np.ndarray, colors: int, *, exact_alpha: bool = False,
+                     refine: bool = False) -> tuple[np.ndarray, np.ndarray]:
     values, inverse, counts = np.unique(vectors, axis=0, return_inverse=True, return_counts=True)
     values = values.astype(np.float64)
 
@@ -49,6 +50,22 @@ def quantize_vectors(vectors: np.ndarray, colors: int, *, exact_alpha: bool = Fa
     for index, (_, _, entries) in enumerate(groups):
         mapping[entries] = index
         palette[index] = np.rint(np.average(values[entries], axis=0, weights=counts[entries])).astype(np.uint8)
+    if refine:
+        if not exact_alpha:
+            raise ValueError("Palette refinement requires exact alpha")
+        from scipy.spatial import cKDTree
+        active = np.arange(len(groups))
+        for _ in range(8):
+            for alpha in alphas:
+                entries = np.flatnonzero(values[:, 3] == alpha)
+                choices = active[palette[active, 3] == alpha]
+                _, nearest = cKDTree(palette[choices, :3].astype(np.float64)).query(values[entries, :3])
+                mapping[entries] = choices[nearest]
+                for index in choices:
+                    members = entries[mapping[entries] == index]
+                    if len(members):
+                        palette[index, :3] = np.rint(np.average(
+                            values[members, :3], axis=0, weights=counts[members])).astype(np.uint8)
     return palette, mapping[inverse]
 
 
@@ -60,7 +77,9 @@ def resize_rgba(image: Image.Image, size: tuple[int, int], preserve_rgb: bool) -
 
 def encode(data: bytes, system: int, video: int, descriptor: int, offsets: list[int],
            master: Image.Image, *, palette_colors: int = 256,
-           preserve_transparent_rgb: bool = False) -> tuple[bytes, dict, Image.Image]:
+           preserve_transparent_rgb: bool = False, refine_palette: bool = False) -> tuple[bytes, dict, Image.Image]:
+    if refine_palette and not preserve_transparent_rgb:
+        raise ValueError("Palette refinement requires preserving transparent RGB and exact alpha")
     images, layout, start, end = texture_images(data, system, video, descriptor, offsets)
     if layout == "linear-shared-indices":
         raise ValueError("Shared-index texture sets must be encoded together with encode_shared")
@@ -103,7 +122,7 @@ def encode(data: bytes, system: int, video: int, descriptor: int, offsets: list[
                         "rgb_rmse_visible": 0.0, "alpha_max_error_ps2": 0}, display(verified[0])
     pixels = np.concatenate(desired)
     if preserve_transparent_rgb:
-        palette, indices = quantize_vectors(pixels, colors, exact_alpha=True)
+        palette, indices = quantize_vectors(pixels, colors, exact_alpha=True, refine=refine_palette)
     else:
         width = images[0]["width"]
         sheet = np.zeros((math.ceil(len(pixels) / width) * width, 4), dtype=np.uint8)
@@ -187,6 +206,8 @@ def encode(data: bytes, system: int, video: int, descriptor: int, offsets: list[
     }
     if preserve_transparent_rgb:
         report["rgb_rmse_all"] = float(np.sqrt(np.mean(difference[:, :3].astype(np.float64) ** 2)))
+        if refine_palette:
+            report["palette_refined"] = True
     return target, report, display(verified[0])
 
 

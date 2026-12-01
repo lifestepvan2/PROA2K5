@@ -141,6 +141,25 @@ class NativeTextureTests(unittest.TestCase):
             native.encode(data, system, video, 48, [48], Image.fromarray(pixels),
                           palette_colors=16, preserve_transparent_rgb=True)
 
+    def test_refined_player_palette_reduces_error_without_changing_alpha(self):
+        data, system, video = texture(19, 32, 32, 1)
+        y, x = np.indices((32, 32))
+        pixels = np.empty((32, 32, 4), dtype=np.uint8)
+        pixels[..., 0] = x * 8
+        pixels[..., 1] = y * 8
+        pixels[..., 2] = (x + y) * 4
+        pixels[..., 3] = np.where(x < 16, 0, 200)
+        master = Image.fromarray(pixels)
+        _, baseline, _ = native.encode(data, system, video, 48, [48], master,
+                                        palette_colors=16, preserve_transparent_rgb=True)
+        _, refined, _ = native.encode(data, system, video, 48, [48], master,
+                                       palette_colors=16, preserve_transparent_rgb=True,
+                                       refine_palette=True)
+        self.assertLess(refined["rgb_rmse_all"], baseline["rgb_rmse_all"])
+        self.assertEqual(refined["alpha_max_error_ps2"], 0)
+        with self.assertRaisesRegex(ValueError, "requires preserving"):
+            native.encode(data, system, video, 48, [48], master, refine_palette=True)
+
     def test_linear_seven_mips_encode_and_read_back(self):
         data, system, video = texture(19, 64, 64, 7)
         target, report, _ = native.encode(
