@@ -327,7 +327,9 @@ When a known body is a better complexion reference than the photograph, pass
 pristine home-neck colours against that PID's pristine home neck; the report
 records the PID, asset, neck colour and decoded RGB fingerprint. It does not
 change the body's textures, guarantee a match, or account for later
-skin-tone or workspace edits. Omit the option to keep portrait-based ranking.
+skin-tone or workspace edits. The existing roster PID is not necessarily a
+valid reference for a player's actual complexion; verify the reference instead
+of applying it automatically. Omit the option to keep portrait-based ranking.
 
 Hair gets a small default ranking weight from a **dark-pixel silhouette
 heuristic**, not hairstyle recognition. Inspect `portrait_hair_mask.png`
@@ -353,6 +355,14 @@ Dark pixels above the eyebrows are attenuated to reduce projected hair on
 the donor forehead, but this can also suppress genuine shadows.
 Exact-alpha native palette quantization can introduce substantial face
 speckling even when the unquantized atlas looks smooth.
+
+An unseen 12-player offline review did not produce any confidently satisfactory
+result under a strict likeness, colour-transition, lighting, hair and artifact
+rubric. This small, subjective sample is not a population-wide quality
+estimate. A wider projected-face edge fade preserved blue rim lighting on
+Omog and did not resolve Ceesay's facial artifacts, so it was not adopted.
+Relighting and palette experiments likewise remain unresolved; successful
+generation alone must not be treated as evidence of in-game readiness.
 
 For a review-only cleanup experiment, pass `--parser-model PATH` to either
 `fit_player_face.py` or `prototype_player_face.py`. The supplied ONNX model
