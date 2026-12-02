@@ -48,9 +48,26 @@ class FaceFitTests(unittest.TestCase):
         mapped = np.full((128, 128, 3), (200, 30, 40), dtype=np.uint8)
         alpha = np.ones((128, 128), dtype=np.float32)
         result, coverage = fit.project_atlas(atlas, mapped, alpha, quad(), depth)
-        self.assertEqual(result.getpixel((128, 128)), (200, 30, 40, 42))
+        self.assertGreater(result.getpixel((128, 128))[0], 100)
+        self.assertEqual(result.getpixel((128, 128))[3], 42)
         self.assertEqual(result.getpixel((150, 40)), (10, 20, 30, 42))
         self.assertEqual(coverage[40, 150], 0)
+
+    def test_blending_matches_edge_colours_preserves_detail_and_uncovered_pixels(self):
+        original = np.full((96, 96, 4), (150, 115, 90, 42), dtype=np.uint8)
+        portrait = np.full((96, 96, 3), (190, 145, 105), dtype=float)
+        portrait[44:52, 44:52, 0] += 15
+        coverage = np.zeros((96, 96), dtype=float)
+        coverage[16:80, 16:80] = 1
+        blended, applied = fit.blend_face_atlas(original, portrait, coverage)
+        baseline = portrait[20, 48, :3] - original[20, 48, :3]
+        matched = blended[20, 48, :3].astype(float) - original[20, 48, :3]
+        self.assertLess(np.linalg.norm(matched), np.linalg.norm(baseline) / 2)
+        self.assertGreater(int(blended[48, 48, 0]) - int(blended[40, 48, 0]), 10)
+        np.testing.assert_array_equal(blended[0, 0], original[0, 0])
+        np.testing.assert_array_equal(blended[..., 3], original[..., 3])
+        self.assertLess(applied[16, 48], applied[48, 48])
+        self.assertEqual(applied[0, 0], 0)
 
     def test_shortlist_includes_requested_donor_outside_embedding_top_k(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -198,6 +198,32 @@ def image_warp(image: Image.Image, target: dict, donor: dict, shape: tuple[int, 
     return mapped, alpha
 
 
+def blend_face_atlas(original: np.ndarray, portrait: np.ndarray,
+                     coverage: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Match low-frequency skin colour and soften the boundary without touching alpha."""
+    weight = coverage.astype(np.float32)
+    if not np.any(weight > 0):
+        raise ValueError("Portrait projection did not cover the atlas")
+    source = portrait.astype(np.float32)
+    donor = original[..., :3].astype(np.float32)
+    support = cv2.GaussianBlur(weight, (0, 0), 12)
+    source_mean = cv2.GaussianBlur(source * weight[..., None], (0, 0), 12)
+    donor_mean = cv2.GaussianBlur(donor * weight[..., None], (0, 0), 12)
+    correction = np.divide(donor_mean - source_mean, support[..., None],
+                           out=np.zeros_like(source_mean), where=support[..., None] > 1e-5)
+    correction = np.clip(correction, -48, 48)
+    distance = cv2.distanceTransform((weight > 0).astype(np.uint8), cv2.DIST_L2, 5)
+    strength = .5 + .5 * np.exp(-distance / 12)
+    matched = np.clip(source + correction * strength[..., None], 0, 255)
+    feather = np.clip(distance / 8, 0, 1)
+    feather = feather * feather * (3 - 2 * feather)
+    opacity = weight * feather
+    result = original.copy()
+    result[..., :3] = np.clip(np.rint(matched * opacity[..., None]
+                                      + donor * (1 - opacity[..., None])), 0, 255).astype(np.uint8)
+    return result, opacity
+
+
 def project_atlas(atlas: Image.Image, mapped: np.ndarray, alpha: np.ndarray,
                   part: dict, depth: np.ndarray, *,
                   angles: tuple[float, float] = (0, 0)) -> tuple[Image.Image, np.ndarray]:
@@ -263,9 +289,8 @@ def project_atlas(atlas: Image.Image, mapped: np.ndarray, alpha: np.ndarray,
         raise ValueError("Portrait projection did not cover the atlas")
     rgb = np.zeros_like(colors)
     np.divide(colors, alpha_sum[..., None], out=rgb, where=alpha_sum[..., None] > 0)
-    original[..., :3] = np.clip(np.rint(rgb * coverage[..., None]
-                                           + original[..., :3] * (1 - coverage[..., None])), 0, 255).astype(np.uint8)
-    return Image.fromarray(original), coverage
+    blended, coverage = blend_face_atlas(original, rgb, coverage)
+    return Image.fromarray(blended), coverage
 
 
 def shortlist(embedding: np.ndarray, entries: dict, limit: int, include: list[int]) -> list[tuple[int, float]]:
