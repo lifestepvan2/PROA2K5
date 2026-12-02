@@ -1,6 +1,8 @@
 import sys
 import tempfile
 import unittest
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -49,6 +51,52 @@ class FaceFitTests(unittest.TestCase):
         darker = {"landmark_error": .055, "hair_error": .68, "skin_error": 23}
         matching = {"landmark_error": .081, "hair_error": .42, "skin_error": 8}
         self.assertLess(fit.donor_score(matching, .05), fit.donor_score(darker, .05))
+
+    def test_reference_neck_changes_ranking_and_records_provenance(self):
+        light = Image.new("RGB", (128, 64), (210, 170, 140))
+        dark = Image.new("RGB", (128, 64), (90, 60, 45))
+        atlas = Image.new("RGBA", (256, 256), (120, 100, 80, 255))
+        face = {"points": np.zeros((106, 2)), "eyes": np.array([[0., 0.], [10., 0.]]),
+                "skin_lab": fit.skin_tones.skin_lab(light), "pose": np.zeros(3),
+                "embedding": np.ones(2), "score": .9}
+        necks = {"p001h.iff": light, "p002h.iff": dark, "p099h.iff": dark}
+
+        def resources(package):
+            return {(b"TXTR", "face"): atlas, (b"TXTR", "neck"): necks[package],
+                    (b"SCNE", "hihead"): (None, None)}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "iso").write_bytes(b"iso")
+            Image.new("RGB", (64, 64), "white").save(root / "portrait.png")
+            with patch.object(fit, "detect", return_value=face), \
+                 patch.object(fit, "hair_mask", return_value=np.zeros((4, 4), dtype=bool)), \
+                 patch.object(fit, "fit_score", return_value=0.), \
+                 patch.object(fit, "shortlist", return_value=[(1, .9), (2, .8)]), \
+                 patch.object(fit.preview, "read_archive", return_value={}), \
+                 patch.object(fit.preview, "read_asset", side_effect=lambda _s, _e, name: (None, name)), \
+                 patch.object(fit.preview, "resources", side_effect=resources), \
+                 patch.object(fit.preview, "scene_parts", return_value=[{"material": "face"}]), \
+                 patch.object(fit.preview, "texture", side_effect=lambda image, _w, _p: image), \
+                 patch.object(fit.preview, "export"), \
+                 patch.object(fit, "render_face", return_value=(atlas, np.zeros((4, 4)))), \
+                 patch.object(fit, "image_warp", return_value=(np.zeros((4, 4, 3)), np.ones((4, 4)))), \
+                 patch.object(fit, "project_atlas", return_value=(atlas, np.ones((256, 256)))):
+                baseline = fit.run(root / "iso", root / "portrait.png", root / "baseline")
+                referenced = fit.run(root / "iso", root / "portrait.png", root / "referenced",
+                                     reference_pid=99)
+                with patch.object(fit.preview, "resources", return_value={}):
+                    with self.assertRaisesRegex(ValueError, "Reference PID 99 has no neck texture"):
+                        fit.run(root / "iso", root / "portrait.png", root / "missing", reference_pid=99)
+                    self.assertFalse((root / "missing").exists())
+            self.assertEqual(baseline["selected_pid"], 1)
+            self.assertIsNone(baseline["complexion_reference"])
+            self.assertEqual(referenced["selected_pid"], 2)
+            self.assertEqual(referenced["complexion_reference"]["asset"], "p099h.iff")
+            self.assertEqual(referenced["complexion_reference"]["neck_rgb_sha256"],
+                             hashlib.sha256(dark.tobytes()).hexdigest())
+            self.assertEqual(json.loads((root / "referenced" / "report.json").read_text())["complexion_reference"],
+                             referenced["complexion_reference"])
 
     def test_complexion_sample_limits_shadow_influence(self):
         image = np.full((100, 100, 3), (150, 180, 200), dtype=np.uint8)

@@ -332,7 +332,8 @@ def shortlist(embedding: np.ndarray, entries: dict, limit: int, include: list[in
 
 def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         include: list[int] | None = None, selected_pid: int | None = None,
-        hair_weight: float = .05, parser_model: Path | None = None) -> dict:
+        hair_weight: float = .05, parser_model: Path | None = None,
+        reference_pid: int | None = None) -> dict:
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     if not math.isfinite(hair_weight) or not 0 <= hair_weight <= 1:
@@ -348,6 +349,21 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
     failures = []
     with source.open("rb") as stream:
         entries = preview.read_archive(stream, verify_hash=False)
+        reference = None
+        target_skin = target["skin_lab"]
+        if reference_pid is not None:
+            asset = preview.player_asset_name(reference_pid, "h")
+            _, reference_package = preview.read_asset(stream, entries, asset)
+            reference_resources = preview.resources(reference_package)
+            try:
+                neck_resource = reference_resources[b"TXTR", "neck"]
+            except KeyError as error:
+                raise ValueError(f"Reference PID {reference_pid} has no neck texture") from error
+            reference_neck = preview.texture(neck_resource, None, "neck").convert("RGB")
+            target_skin = skin_tones.skin_lab(reference_neck)
+            reference = {"pid": reference_pid, "asset": asset,
+                         "neck_rgb_sha256": hashlib.sha256(reference_neck.tobytes()).hexdigest(),
+                         "neck_lab": target_skin.tolist()}
         required = list(dict.fromkeys((include or []) + ([selected_pid] if selected_pid is not None else [])))
         chosen = shortlist(target["embedding"], entries, limit, required)
         for pid, similarity in chosen:
@@ -371,7 +387,7 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
                                    "landmark_error": fit_score(target, landmarks), "render": rendered,
                                    "atlas": atlas, "depth": depth, "face": face, "landmarks": landmarks,
                                    "angles": angles,
-                                   "skin_error": float(np.linalg.norm(target["skin_lab"] - neck_lab)),
+                                   "skin_error": float(np.linalg.norm(target_skin - neck_lab)),
                                    "neck_lab": neck_lab.tolist(),
                                    "hair_error": hair_distance(target_hair, hair_mask(rendered, landmarks))})
             except (ValueError, KeyError, struct.error) as error:
@@ -405,8 +421,11 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         draw.text((x + 4, y + 4), f"PID {row['pid']}  shape {row['landmark_error']:.3f}  hair {row['hair_error']:.2f}", fill="black")
     sheet.save(output / "candidates.png")
     report = {"portrait": str(portrait_path.resolve()), "portrait_sha256": hashlib.sha256(portrait_path.read_bytes()).hexdigest(),
-              "selected_pid": best["pid"], "selection": "explicit" if selected_pid is not None else "landmark, hair and neck complexion error",
+              "selected_pid": best["pid"], "selection": "explicit" if selected_pid is not None else
+              ("landmark, hair and reference-neck complexion error" if reference else
+               "landmark, hair and neck complexion error"),
               "portrait_skin_lab": target["skin_lab"].tolist(),
+              "complexion_reference": reference,
               "portrait_parser_sha256": face_parsing.MODEL_SHA256 if parser_model is not None else None,
               "hair_weight": hair_weight, "portrait_hair_mask_fraction": float(target_hair.mean()),
               "projection_pitch_yaw_degrees": best["angles"],
@@ -433,11 +452,13 @@ def main() -> None:
     parser.add_argument("--select-pid", type=int, help="Choose an included/tested PID instead of the best landmark score")
     parser.add_argument("--hair-weight", type=float, default=.05, help="Weight for experimental dark-hair silhouette distance (0 disables)")
     parser.add_argument("--parser-model", type=Path, help="Verified local face parsing ONNX model")
+    parser.add_argument("--reference-pid", type=int,
+                        help="Rank complexion against this PID's pristine home neck texture")
     args = parser.parse_args()
     try:
         report = run(args.iso_source, args.portrait, args.out, limit=args.candidates,
                      include=args.include_pid, selected_pid=args.select_pid, hair_weight=args.hair_weight,
-                     parser_model=args.parser_model)
+                     parser_model=args.parser_model, reference_pid=args.reference_pid)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'preview' / 'index.html'}")
     except (OSError, ValueError, struct.error) as error:

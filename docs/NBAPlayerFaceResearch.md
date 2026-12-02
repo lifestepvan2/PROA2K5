@@ -322,6 +322,13 @@ sample and the donor neck texture's Lab colour. This is a lighting-sensitive
 heuristic, not a guarantee of matching skin colour, and uses the pristine
 donor rather than the roster's final body textures.
 
+When a known body is a better complexion reference than the photograph, pass
+`--reference-pid N` to the fitter or prototype. Donor ranking then compares
+pristine home-neck colours against that PID's pristine home neck; the report
+records the PID, asset, neck colour and decoded RGB fingerprint. It does not
+change the body's textures, guarantee a match, or account for later
+skin-tone or workspace edits. Omit the option to keep portrait-based ranking.
+
 Hair gets a small default ranking weight from a **dark-pixel silhouette
 heuristic**, not hairstyle recognition. Inspect `portrait_hair_mask.png`
 and the candidate sheet: lighting, backgrounds, hats, light hair and unusual

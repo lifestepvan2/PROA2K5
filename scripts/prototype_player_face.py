@@ -12,7 +12,8 @@ import reconstruct_player_face
 
 def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
         tri: Path, params: Path, *, candidates: int = 12,
-        selected_pid: int | None = None, parser_model: Path | None = None) -> dict:
+        selected_pid: int | None = None, parser_model: Path | None = None,
+        reference_pid: int | None = None) -> dict:
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     portrait_bytes = portrait.read_bytes()
@@ -22,7 +23,8 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
     snapshot.write_bytes(portrait_bytes)
     model = reconstruct_player_face.run(snapshot, output / "reconstruction", onnx, bfm, tri, params)
     fitted = fit_player_face.run(iso, snapshot, output / "texture", limit=candidates,
-                                 selected_pid=selected_pid, parser_model=parser_model)
+                                 selected_pid=selected_pid, parser_model=parser_model,
+                                 reference_pid=reference_pid)
     if model["portrait_sha256"] != portrait_hash or fitted["portrait_sha256"] != portrait_hash:
         raise ValueError("Portrait changed between reconstruction and texture fitting")
     selection = fitted["selection"]
@@ -34,7 +36,7 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
         texture_dir = output / ("texture" if index == 0 else f"texture-attempt-{index + 1}")
         if index:
             fitted = fit_player_face.run(iso, snapshot, texture_dir, limit=1, selected_pid=pid,
-                                         parser_model=parser_model)
+                                         parser_model=parser_model, reference_pid=reference_pid)
             if fitted["portrait_sha256"] != portrait_hash:
                 raise ValueError("Portrait changed between reconstruction and texture fitting")
         try:
@@ -52,6 +54,7 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
             f"No ranked donor passed deformation safety checks; see {output / 'rejected_donors.json'}")
     report = {"portrait_sha256": model["portrait_sha256"], "selected_pid": fitted["selected_pid"],
               "candidate_selection": selection, "rejected_donors": rejected,
+              "complexion_reference": fitted.get("complexion_reference"),
               "portrait_parser_sha256": fitted.get("portrait_parser_sha256"),
               "texture_folder": str(texture_dir.resolve()), "assets": native["assets"],
               "deformation": native["deformation"],
@@ -67,12 +70,14 @@ def main() -> None:
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--candidates", type=int, default=12)
     parser.add_argument("--select-pid", type=int, help="Override automatic donor selection")
+    parser.add_argument("--reference-pid", type=int,
+                        help="Rank complexion against this PID's pristine home neck texture")
     parser.add_argument("--parser-model", type=Path, help="Verified local face parsing ONNX model")
     args = parser.parse_args()
     try:
         report = run(args.iso_source, args.portrait, args.out, args.onnx, args.bfm,
                      args.tri, args.params, candidates=args.candidates, selected_pid=args.select_pid,
-                     parser_model=args.parser_model)
+                     parser_model=args.parser_model, reference_pid=args.reference_pid)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'native' / 'preview' / 'index.html'}")
     except (OSError, ValueError, KeyError, struct.error) as error:
