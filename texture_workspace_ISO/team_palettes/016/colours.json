@@ -1,6 +1,8 @@
 {
   "schema": 1,
   "team": {
+    "colorprimary": "#fed400",
+    "colorsecondary": "#1a171b",
     "colorjersey1": "#fed400",
     "colorjersey2": "#1a171b",
     "colorui1": "#fed400",
@@ -9,39 +11,39 @@
   "uniforms": {
     "away": {
       "names": {
-        "mode": "palette",
-        "fill": "#FFFFFF",
+        "mode": "monochrome",
+        "fill": "#FED400",
         "outline1": "#FFFFFF",
         "outline2": "#F9F9F9"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#FFFFFF",
+        "mode": "monochrome",
+        "fill": "#EEEEEE",
         "outline1": "#000000",
         "outline2": "#C2C8CA"
       },
-      "number_variant": 0
+      "number_variant": 4
     },
     "home": {
       "names": {
-        "mode": "palette",
-        "fill": "#0A55A3",
+        "mode": "monochrome",
+        "fill": "#EDEDED",
         "outline1": "#296AAF",
         "outline2": "#F7F7F8"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#0A55A3",
+        "mode": "monochrome",
+        "fill": "#EDEDED",
         "outline1": "#000000",
         "outline2": "#F6F6F6"
       },
-      "number_variant": 0
+      "number_variant": 4
     }
   },
   "court": {
-    "mode": "original",
-    "primary": "#4578EE",
-    "secondary": "#0077C6",
-    "lines": "#FFFFFF"
+    "mode": "recolour",
+    "primary": "alpha",
+    "secondary": "alpha",
+    "lines": "#EEEEEE"
   }
 }
