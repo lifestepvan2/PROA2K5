@@ -295,6 +295,9 @@ requires the existing `data/face_match/embeddings.npz` donor cache and the
 compatible Europe ISO. The InsightFace code and model weights have different
 licenses: review the [model license](https://github.com/deepinsight/insightface#license)
 before use or distribution. No image is sent to a service by this workflow.
+The detector rejects multiple plausible faces. It warns and ignores only weak,
+small detections wholly inside a much larger, confident face, which can occur
+as false detections of facial features.
 
 ```powershell
 python scripts\fit_player_face.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (Europe).iso" --portrait "assets\PS_out\2002089.png" --out "C:\Temp\bretzel-face" --include-pid 754 --include-pid 232

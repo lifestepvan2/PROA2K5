@@ -19,6 +19,21 @@ def quad():
 
 
 class FaceFitTests(unittest.TestCase):
+    def test_face_selection_ignores_only_weak_nested_detections(self):
+        face = SimpleNamespace(bbox=[186, 104, 324, 296], det_score=.86)
+        artifact = SimpleNamespace(bbox=[257, 129, 288, 173], det_score=.21)
+        with self.assertWarnsRegex(RuntimeWarning, "weak nested"):
+            self.assertIs(fit.face_embed.single_face([artifact, face]), face)
+        for ambiguous in (
+            SimpleNamespace(bbox=[340, 104, 380, 160], det_score=.21),
+            SimpleNamespace(bbox=[257, 129, 288, 173], det_score=.8),
+            SimpleNamespace(bbox=[210, 120, 310, 260], det_score=.21),
+        ):
+            with self.subTest(ambiguous=ambiguous), self.assertRaisesRegex(ValueError, "found 2"):
+                fit.face_embed.single_face([face, ambiguous])
+        with self.assertRaisesRegex(ValueError, "found 0"):
+            fit.face_embed.single_face([])
+
     def test_landmark_score_ignores_translation_rotation_and_scale(self):
         rng = np.random.default_rng(42)
         points = rng.uniform(-5, 5, (106, 2))

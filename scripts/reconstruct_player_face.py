@@ -112,10 +112,8 @@ def run(portrait_path: Path, output: Path, onnx_path: Path, bfm_path: Path,
         rgba = file.convert("RGBA")
         photo.paste(rgba, mask=rgba.getchannel("A"))
     bgr = cv2.cvtColor(np.asarray(photo), cv2.COLOR_RGB2BGR)
-    faces = face_embed.app().get(bgr)
-    if len(faces) != 1:
-        raise ValueError(f"Expected one detectable face; found {len(faces)}")
-    crop, roi = crop_face(bgr, np.asarray(faces[0].bbox))
+    face = face_embed.single_face(face_embed.app().get(bgr))
+    crop, roi = crop_face(bgr, np.asarray(face.bbox))
     tensor = ((crop.astype(np.float32) - 127.5) / 128).transpose(2, 0, 1)[None]
     session = onnxruntime.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     inputs = session.get_inputs()
@@ -138,7 +136,7 @@ def run(portrait_path: Path, output: Path, onnx_path: Path, bfm_path: Path,
               "portrait_sha256": hashlib.sha256(portrait_path.read_bytes()).hexdigest(),
               "onnx_sha256": model_hash,
               "vertices": len(mesh["positions"]), "triangles": len(mesh["triangles"]),
-              "face_bbox": np.asarray(faces[0].bbox).tolist(), "roi": roi,
+              "face_bbox": np.asarray(face.bbox).tolist(), "roi": roi,
               "limitations": ["3DDFA predicts a face surface, not a complete head, hair, or eyes.",
                               "Texture is projected from the photo; occluded sides are unreliable.",
                               "Static preview only; no native scene or animation data is generated."]}

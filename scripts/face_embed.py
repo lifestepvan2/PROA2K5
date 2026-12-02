@@ -5,6 +5,7 @@ between runs (only new faces in data/face_match/faces are embedded); ProA entrie
 Usage: python scripts/face_embed.py
 """
 import csv
+import warnings
 from pathlib import Path
 
 import cv2
@@ -26,6 +27,35 @@ def app():
         _app = FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])
         _app.prepare(ctx_id=-1, det_size=(640, 640), det_thresh=0.15)
     return _app
+
+
+def single_face(faces):
+    """Reject ambiguous portraits, ignoring only weak nested detector artifacts."""
+    if len(faces) == 1:
+        return faces[0]
+    if not faces:
+        raise ValueError("Expected one detectable face; found 0")
+    boxes = np.asarray([face.bbox for face in faces], dtype=float)
+    scores = np.asarray([face.det_score for face in faces], dtype=float)
+    if (boxes.shape != (len(faces), 4) or not np.isfinite(boxes).all()
+            or not np.isfinite(scores).all()):
+        raise ValueError("Invalid face detection")
+    sizes = boxes[:, 2:] - boxes[:, :2]
+    if np.any(sizes <= 0):
+        raise ValueError("Invalid face detection")
+    areas = np.prod(sizes, axis=1)
+    primary = int(np.argmax(areas))
+    for index in range(len(faces)):
+        if index == primary:
+            continue
+        contained = (np.all(boxes[index, :2] >= boxes[primary, :2])
+                     and np.all(boxes[index, 2:] <= boxes[primary, 2:]))
+        if not (scores[primary] >= .6 and scores[index] < .35
+                and areas[index] <= .1 * areas[primary] and contained):
+            raise ValueError(f"Expected one detectable face; found {len(faces)}")
+    warnings.warn(f"Ignored {len(faces) - 1} weak nested face detection(s)",
+                  RuntimeWarning, stacklevel=2)
+    return faces[primary]
 
 
 def embed(rgb, scale=1, pad=0.5):

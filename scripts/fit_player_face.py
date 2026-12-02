@@ -33,10 +33,7 @@ def detect(image: Image.Image) -> dict:
     padding = max(bgr.shape[:2]) // 2
     padded = cv2.copyMakeBorder(bgr, padding, padding, padding, padding,
                                 cv2.BORDER_CONSTANT, value=(255, 255, 255))
-    faces = face_embed.app().get(padded)
-    if len(faces) != 1:
-        raise ValueError(f"Expected one detectable face; found {len(faces)}")
-    face = faces[0]
+    face = face_embed.single_face(face_embed.app().get(padded))
     points = np.asarray(face.landmark_2d_106, dtype=np.float64) - padding
     eyes = np.asarray(face.kps[:2], dtype=np.float64) - padding
     if points.shape != (106, 2) or not np.isfinite(points).all() or np.linalg.norm(eyes[1] - eyes[0]) < 8:
