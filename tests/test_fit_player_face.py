@@ -158,6 +158,9 @@ class FaceFitTests(unittest.TestCase):
         self.assertEqual(result.getpixel((128, 128))[3], 42)
         self.assertEqual(result.getpixel((150, 40)), (10, 20, 30, 42))
         self.assertEqual(coverage[40, 150], 0)
+        flat, _ = fit.project_atlas(atlas, mapped, alpha, quad(), depth, flat_skin=True)
+        self.assertEqual(flat.getpixel((150, 40)), (10, 20, 30, 42))
+        np.testing.assert_array_equal(np.asarray(flat)[..., 3], np.asarray(atlas)[..., 3])
 
     def test_blending_matches_edge_colours_preserves_detail_and_uncovered_pixels(self):
         original = np.full((96, 96, 4), (150, 115, 90, 42), dtype=np.uint8)
@@ -174,6 +177,49 @@ class FaceFitTests(unittest.TestCase):
         np.testing.assert_array_equal(blended[..., 3], original[..., 3])
         self.assertLess(applied[16, 48], applied[48, 48])
         self.assertEqual(applied[0, 0], 0)
+
+    def test_feature_only_portrait_flattens_skin_and_limits_beard_to_mouth(self):
+        image = np.full((120, 120, 3), (200, 150, 120), dtype=np.uint8)
+        image[8:22, 30:70] = (85, 65, 50)
+        image[38:50, 5:18] = (90, 70, 55)
+        image[60:86, 54:61] = (20, 15, 10)
+        image[75:82, 8:15] = (20, 15, 10)
+        labels = np.ones((120, 120), dtype=np.uint8)
+        labels[32:36, 34:39] = 4
+        image[32:36, 34:39] = (25, 20, 15)
+        labels[55:60, 45:66] = 12
+        image[55:60, 45:66] = (145, 60, 55)
+        points = np.full((106, 2), 50., dtype=float)
+        points[52:71] = np.column_stack((np.linspace(45, 65, 19), np.linspace(55, 60, 19)))
+        face = {"points": points, "eyes": np.array([[35., 35.], [65., 35.]])}
+        result, features = fit.feature_only_portrait(Image.fromarray(image), face, labels,
+                                                      np.array([180., 140., 110.]))
+        result = np.asarray(result)
+        np.testing.assert_array_equal(result[15, 50], [180, 140, 110])
+        np.testing.assert_array_equal(result[43, 10], [180, 140, 110])
+        np.testing.assert_array_equal(result[78, 11], [180, 140, 110])
+        self.assertTrue(features[70, 57])
+        self.assertFalse(features[78, 11])
+        self.assertLess(result[34, 36, 0], 80)
+        self.assertLess(result[57, 55, 1], 100)
+
+    def test_flat_atlas_blend_preserves_alpha_and_uncovered_pixels(self):
+        original = np.full((96, 96, 4), (150, 115, 90, 42), dtype=np.uint8)
+        original[30:70, 30:70, 0] = 30
+        portrait = np.full((96, 96, 3), (180, 140, 110), dtype=float)
+        coverage = np.zeros((96, 96), dtype=float)
+        coverage[16:80, 16:80] = 1
+        result, _ = fit.blend_flat_atlas(original, portrait, coverage)
+        np.testing.assert_array_equal(result[48, 48, :3], [180, 140, 110])
+        np.testing.assert_array_equal(result[0, 0], original[0, 0])
+        np.testing.assert_array_equal(result[..., 3], original[..., 3])
+
+    def test_feature_mode_requires_parser_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "output"
+            with self.assertRaisesRegex(ValueError, "requires --parser-model"):
+                fit.run(Path("iso"), Path("portrait"), output, atlas_mode="features")
+            self.assertFalse(output.exists())
 
     def test_shortlist_includes_requested_donor_outside_embedding_top_k(self):
         with tempfile.TemporaryDirectory() as temporary:

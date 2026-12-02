@@ -29,11 +29,15 @@ class FaceParsingTests(unittest.TestCase):
             digest = hashlib.sha256(b"test model").hexdigest()
             with patch.object(face_parsing, "MODEL_SHA256", digest), \
                  patch("onnxruntime.InferenceSession", return_value=session):
-                mask = face_parsing.portrait_mask(Image.new("RGB", (100, 100), "white"),
-                                                 {"points": points}, model)
+                labels, mask = face_parsing.portrait_labels_and_mask(
+                    Image.new("RGB", (100, 100), "white"), {"points": points}, model)
+                old_mask = face_parsing.portrait_mask(Image.new("RGB", (100, 100), "white"),
+                                                       {"points": points}, model)
         self.assertEqual(mask[50, 5], 0)
         self.assertEqual(mask[50, 95], 0)
         self.assertEqual(mask[50, 50], 1)
+        self.assertEqual(labels[50, 50], 1)
+        np.testing.assert_array_equal(mask, old_mask)
 
     def test_rejects_unverified_model(self):
         with tempfile.TemporaryDirectory() as folder:

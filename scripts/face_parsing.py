@@ -10,8 +10,9 @@ MODEL_SHA256 = "0d9bd318e46987c3bdbfacae9e2c0f461cae1c6ac6ea6d43bbe541a91727e33f
 FACE_LABELS = (1, 2, 3, 4, 5, 10, 11, 12, 13)
 
 
-def portrait_mask(image: Image.Image, face: dict, model_path: Path) -> np.ndarray:
-    """Keep facial features and exclude predicted hair, headwear and background."""
+def portrait_labels_and_mask(image: Image.Image, face: dict,
+                             model_path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Parse facial labels and mask predicted hair, headwear and background."""
     digest = hashlib.sha256(model_path.read_bytes()).hexdigest()
     if digest != MODEL_SHA256:
         raise ValueError(f"{model_path}: not the verified face parsing ONNX model")
@@ -50,4 +51,11 @@ def portrait_mask(image: Image.Image, face: dict, model_path: Path) -> np.ndarra
     weight = np.uint8(np.clip(distance / 3, 0, 1) * 255)
     output = Image.new("L", image.size, 0)
     output.paste(Image.fromarray(weight), (left, top))
-    return np.asarray(output, dtype=np.float32) / 255
+    label_image = Image.new("L", image.size, 0)
+    label_image.paste(Image.fromarray(labels), (left, top))
+    return np.asarray(label_image), np.asarray(output, dtype=np.float32) / 255
+
+
+def portrait_mask(image: Image.Image, face: dict, model_path: Path) -> np.ndarray:
+    """Keep facial features and exclude predicted hair, headwear and background."""
+    return portrait_labels_and_mask(image, face, model_path)[1]

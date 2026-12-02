@@ -246,9 +246,77 @@ def blend_face_atlas(original: np.ndarray, portrait: np.ndarray,
     return result, opacity
 
 
+def feature_only_portrait(image: Image.Image, face: dict, labels: np.ndarray,
+                          donor_skin: np.ndarray) -> tuple[Image.Image, np.ndarray]:
+    """Flatten parsed skin and retain facial features within conservative masks."""
+    rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
+    points = np.asarray(face["points"], dtype=float)
+    eyes = np.asarray(face["eyes"], dtype=float)
+    donor_skin = np.asarray(donor_skin, dtype=float)
+    if (labels.shape != rgb.shape[:2] or points.shape != (106, 2) or eyes.shape != (2, 2)
+            or donor_skin.shape != (3,) or not np.isfinite(points).all()
+            or not np.isfinite(eyes).all() or not np.isfinite(donor_skin).all()
+            or np.any(donor_skin < 0) or np.any(donor_skin > 255)):
+        raise ValueError("Invalid feature-only portrait inputs")
+    distance = np.linalg.norm(eyes[1] - eyes[0])
+    if distance < 8:
+        raise ValueError("Eyes too close for feature-only portrait")
+    skin = labels == 1
+    sample = rgb[skin]
+    if len(sample) < 100:
+        raise ValueError("Face parser detected too little skin for feature-only portrait")
+    light = cv2.cvtColor((sample / 255).reshape(1, -1, 3), cv2.COLOR_RGB2LAB)[0, :, 0]
+    low, high = np.percentile(light, [60, 80])
+    color = np.median(sample[(light >= low) & (light <= high)], axis=0)
+
+    features = np.isin(labels, (2, 3, 4, 5, 11, 12, 13))
+    yy = np.arange(image.height)[:, None]
+    xx = np.arange(image.width)[None, :]
+    mouth_left, mouth_top = points[52:71].min(axis=0)
+    mouth_right, mouth_bottom = points[52:71].max(axis=0)
+    central = (xx > mouth_left - distance * .25) & (xx < mouth_right + distance * .25)
+    beard_zone = (yy > mouth_top - .2 * distance) & ((yy > mouth_bottom) | central)
+    luminance = cv2.cvtColor(rgb / 255, cv2.COLOR_RGB2GRAY)
+    reference = float(cv2.cvtColor(np.uint8([[color]]), cv2.COLOR_RGB2GRAY)[0, 0]) / 255
+    beard = skin & beard_zone & (luminance < reference * .52)
+    connected = cv2.morphologyEx(beard.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    _, components = cv2.connectedComponents(connected)
+    seeds = central & (yy > mouth_top - .2 * distance) & (yy < mouth_bottom + .3 * distance)
+    accepted = np.unique(components[seeds & beard])
+    beard &= np.isin(components, accepted[accepted != 0])
+    features |= beard
+    if not features.any():
+        raise ValueError("Face parser detected no usable facial features")
+    mask = cv2.GaussianBlur(features.astype(np.float32), (0, 0), 1.2)
+    result = color * (1 - mask[..., None]) + rgb * mask[..., None]
+    nose = labels == 10
+    if nose.any():
+        smooth = cv2.GaussianBlur(rgb, (0, 0), max(1, distance * .12))
+        detail = np.clip(rgb - smooth, -30, 30)
+        nose_mask = cv2.GaussianBlur(nose.astype(np.float32), (0, 0), 1)
+        result += detail * nose_mask[..., None] * .6
+    result += donor_skin - color
+    return Image.fromarray(np.uint8(np.clip(result, 0, 255))), features
+
+
+def blend_flat_atlas(original: np.ndarray, portrait: np.ndarray,
+                     coverage: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    weight = coverage.astype(np.float32)
+    if not np.any(weight > 0):
+        raise ValueError("Portrait projection did not cover the atlas")
+    distance = cv2.distanceTransform((weight > 0).astype(np.uint8), cv2.DIST_L2, 5)
+    feather = np.clip(distance / 8, 0, 1)
+    opacity = weight * feather * feather * (3 - 2 * feather)
+    result = original.copy()
+    result[..., :3] = np.clip(np.rint(portrait * opacity[..., None]
+                                      + original[..., :3] * (1 - opacity[..., None])), 0, 255).astype(np.uint8)
+    return result, opacity
+
+
 def project_atlas(atlas: Image.Image, mapped: np.ndarray, alpha: np.ndarray,
                   part: dict, depth: np.ndarray, *,
-                  angles: tuple[float, float] = (0, 0)) -> tuple[Image.Image, np.ndarray]:
+                  angles: tuple[float, float] = (0, 0),
+                  flat_skin: bool = False) -> tuple[Image.Image, np.ndarray]:
     """Rasterize native UV triangles and sample the visible front projection."""
     original = np.asarray(atlas.convert("RGBA")).copy()
     height, width = original.shape[:2]
@@ -311,7 +379,8 @@ def project_atlas(atlas: Image.Image, mapped: np.ndarray, alpha: np.ndarray,
         raise ValueError("Portrait projection did not cover the atlas")
     rgb = np.zeros_like(colors)
     np.divide(colors, alpha_sum[..., None], out=rgb, where=alpha_sum[..., None] > 0)
-    blended, coverage = blend_face_atlas(original, rgb, coverage)
+    blend = blend_flat_atlas if flat_skin else blend_face_atlas
+    blended, coverage = blend(original, rgb, coverage)
     return Image.fromarray(blended), coverage
 
 
@@ -333,17 +402,26 @@ def shortlist(embedding: np.ndarray, entries: dict, limit: int, include: list[in
 def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         include: list[int] | None = None, selected_pid: int | None = None,
         hair_weight: float = .05, parser_model: Path | None = None,
-        reference_pid: int | None = None) -> dict:
+        reference_pid: int | None = None, atlas_mode: str | None = None) -> dict:
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     if not math.isfinite(hair_weight) or not 0 <= hair_weight <= 1:
         raise ValueError("Hair weight must be in 0..1")
+    if atlas_mode is None:
+        atlas_mode = "features" if parser_model is not None else "photo"
+    if atlas_mode not in ("photo", "features"):
+        raise ValueError("Atlas mode must be photo or features")
+    if atlas_mode == "features" and parser_model is None:
+        raise ValueError("Feature-only atlas requires --parser-model")
     with Image.open(portrait_path) as file:
         portrait = Image.new("RGB", file.size, "white")
         rgba = file.convert("RGBA")
         portrait.paste(rgba, mask=rgba.getchannel("A"))
     target = detect(portrait)
-    portrait_mask = face_parsing.portrait_mask(portrait, target, parser_model) if parser_model is not None else None
+    labels = None
+    portrait_mask = None
+    if parser_model is not None:
+        labels, portrait_mask = face_parsing.portrait_labels_and_mask(portrait, target, parser_model)
     target_hair = hair_mask(portrait, target)
     candidates = []
     failures = []
@@ -402,10 +480,19 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         best = matches[0]
     else:
         best = candidates[0]
-    mapped, alpha = image_warp(portrait, target, best["landmarks"], best["depth"].shape,
+    feature_mask = None
+    warp_target = target
+    if atlas_mode == "features":
+        if labels is None:
+            raise ValueError("Feature-only atlas requires parsed portrait labels")
+        neck_lab = np.asarray(best["neck_lab"])
+        donor_skin = skin_tones.color.lab2rgb(neck_lab.reshape(1, 1, 3))[0, 0] * 255
+        portrait, feature_mask = feature_only_portrait(portrait, target, labels, donor_skin)
+        warp_target = {**target, "skin_lab": neck_lab}
+    mapped, alpha = image_warp(portrait, warp_target, best["landmarks"], best["depth"].shape,
                                portrait_mask=portrait_mask)
     atlas, coverage = project_atlas(best["atlas"], mapped, alpha, best["face"], best["depth"],
-                                    angles=best["angles"])
+                                    angles=best["angles"], flat_skin=atlas_mode == "features")
     output.mkdir(parents=True)
     atlas_path = output / "fitted_face.png"
     atlas.save(atlas_path)
@@ -413,6 +500,9 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
     Image.fromarray(target_hair.astype(np.uint8) * 255).save(output / "portrait_hair_mask.png")
     if portrait_mask is not None:
         Image.fromarray(np.uint8(np.rint(portrait_mask * 255))).save(output / "portrait_face_mask.png")
+    if feature_mask is not None:
+        portrait.save(output / "portrait_flat_features.png")
+        Image.fromarray(feature_mask.astype(np.uint8) * 255).save(output / "portrait_features_mask.png")
     sheet = Image.new("RGB", (4 * 256, math.ceil(len(candidates) / 4) * 280), "white")
     draw = ImageDraw.Draw(sheet)
     for i, row in enumerate(candidates):
@@ -426,6 +516,7 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
                "landmark, hair and neck complexion error"),
               "portrait_skin_lab": target["skin_lab"].tolist(),
               "complexion_reference": reference,
+              "atlas_mode": atlas_mode,
               "portrait_parser_sha256": face_parsing.MODEL_SHA256 if parser_model is not None else None,
               "hair_weight": hair_weight, "portrait_hair_mask_fraction": float(target_hair.mean()),
               "projection_pitch_yaw_degrees": best["angles"],
@@ -452,13 +543,15 @@ def main() -> None:
     parser.add_argument("--select-pid", type=int, help="Choose an included/tested PID instead of the best landmark score")
     parser.add_argument("--hair-weight", type=float, default=.05, help="Weight for experimental dark-hair silhouette distance (0 disables)")
     parser.add_argument("--parser-model", type=Path, help="Verified local face parsing ONNX model")
+    parser.add_argument("--atlas-mode", choices=("photo", "features"),
+                        help="Default: features with a parser, otherwise photo; features requires --parser-model")
     parser.add_argument("--reference-pid", type=int,
                         help="Rank complexion against this PID's pristine home neck texture")
     args = parser.parse_args()
     try:
         report = run(args.iso_source, args.portrait, args.out, limit=args.candidates,
                      include=args.include_pid, selected_pid=args.select_pid, hair_weight=args.hair_weight,
-                     parser_model=args.parser_model, reference_pid=args.reference_pid)
+                     parser_model=args.parser_model, reference_pid=args.reference_pid, atlas_mode=args.atlas_mode)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'preview' / 'index.html'}")
     except (OSError, ValueError, struct.error) as error:

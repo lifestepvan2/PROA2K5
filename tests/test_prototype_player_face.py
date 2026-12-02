@@ -65,7 +65,7 @@ class PrototypeFaceTests(unittest.TestCase):
                               side_effect=[prototype.deform_player_face.UnsafeDeformationError("unsafe"), native]):
                 report = prototype.run(root / "iso", root / "portrait", root / "output",
                                        root / "onnx", root / "bfm", root / "tri", root / "params",
-                                       parser_model=root / "parser", reference_pid=99)
+                                       parser_model=root / "parser", reference_pid=99, atlas_mode="features")
             self.assertEqual(report["selected_pid"], 8)
             self.assertEqual(report["candidate_selection"], "ranked")
             self.assertEqual(report["rejected_donors"], [{"pid": 7, "error": "unsafe"}])
@@ -74,6 +74,35 @@ class PrototypeFaceTests(unittest.TestCase):
             self.assertEqual(fit.call_args.kwargs["selected_pid"], 8)
             self.assertEqual(fit.call_args.kwargs["parser_model"], root / "parser")
             self.assertEqual([call.kwargs["reference_pid"] for call in fit.call_args_list], [99, 99])
+            self.assertEqual([call.kwargs["atlas_mode"] for call in fit.call_args_list], ["features", "features"])
+            self.assertEqual(report["atlas_mode"], "features")
+
+    def test_feature_mode_requires_parser_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaisesRegex(ValueError, "requires --parser-model"):
+                prototype.run(root / "iso", root / "portrait", root / "output",
+                              root / "onnx", root / "bfm", root / "tri", root / "params",
+                              atlas_mode="features")
+            self.assertFalse((root / "output").exists())
+
+    def test_parser_defaults_to_features_and_photo_can_be_requested(self):
+        for requested, expected in ((None, "features"), ("photo", "photo")):
+            with self.subTest(requested=requested), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "portrait").write_bytes(b"portrait")
+                digest = hashlib.sha256(b"portrait").hexdigest()
+                fitted = {"portrait_sha256": digest, "selected_pid": 7, "selection": "explicit"}
+                native = {"assets": {}, "deformation": {}, "limitations": []}
+                with patch.object(prototype.reconstruct_player_face, "run",
+                                  return_value={"portrait_sha256": digest}), \
+                     patch.object(prototype.fit_player_face, "run", return_value=fitted) as fit, \
+                     patch.object(prototype.deform_player_face, "run", return_value=native):
+                    report = prototype.run(root / "iso", root / "portrait", root / "output",
+                                           root / "onnx", root / "bfm", root / "tri", root / "params",
+                                           selected_pid=7, parser_model=root / "parser", atlas_mode=requested)
+                self.assertEqual(fit.call_args.kwargs["atlas_mode"], expected)
+                self.assertEqual(report["atlas_mode"], expected)
 
     def test_explicit_donor_and_unrelated_errors_are_not_retried(self):
         for selected_pid, error in ((7, prototype.deform_player_face.UnsafeDeformationError("unsafe")),

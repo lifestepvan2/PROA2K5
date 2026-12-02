@@ -371,8 +371,35 @@ face, eyebrow, eye, nose and lip regions restrict the portrait projection;
 predicted hair, headwear and background are left as donor pixels. The
 `portrait_face_mask.png` output shows the mask. Predictions can be wrong,
 especially with unusual lighting or occlusions, and this does not remove
-hair or headbands from donor geometry. Omit the option for the previous
-behaviour.
+hair or headbands from donor geometry. Without a parser, the previous
+photo-based behaviour remains the default.
+
+Supplying the parser now defaults to the feature-only atlas experiment; use
+`--atlas-mode photo` to retain the earlier parser-masked photo transfer.
+Feature-only mode replaces parsed portrait skin with a flat colour sampled
+from the selected donor's pristine home neck and transfers parsed eyebrows,
+eyes and lips. Nose shading is reduced to bounded fine detail; dark pixels
+near the mouth are heuristically retained as facial hair. The landmark warp,
+occlusion mask, atlas boundary feathering and native alpha preservation still
+apply. `portrait_flat_features.png` and `portrait_features_mask.png` make the
+input and selected features inspectable. Explicit `--atlas-mode features`
+also requires `--parser-model`.
+
+The parser has no beard class, so the mouth-constrained darkness heuristic can
+miss hair or mistake shadows for hair. Feature colours and nose detail may
+still contain lighting, and uncovered atlas regions retain the donor, including
+hair and facial hair. Flat skin can look stylized and exact-alpha palette
+quantization can still introduce artifacts. The neck reference is pristine, not
+the final workspace/body colour. Inspect the decoded native preview and edit
+`fitted_face.png` manually if necessary; to regenerate both experimental
+packages and their preview after editing, run:
+
+```powershell
+python scripts\deform_player_face.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (Europe).iso" --pid PID --reconstruction "C:\Temp\face\reconstruction" --bfm "C:\Temp\3ddfa-bfm.pkl" --face "C:\Temp\face\texture\fitted_face.png" --embed-face --out "C:\Temp\face-edited"
+```
+
+The output directory must be new. This is still an offline experiment, not an
+ISO installation or a guarantee of artifact-free or in-game results.
 
 The verified model is the separately obtained
 [face-parsing ResNet18 ONNX](https://huggingface.co/jbrownkramer/face-parsing/tree/4be031c61a22e801ab389ab9ccf954781772fd42)
