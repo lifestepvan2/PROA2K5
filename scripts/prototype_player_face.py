@@ -25,11 +25,33 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
                                  selected_pid=selected_pid)
     if model["portrait_sha256"] != portrait_hash or fitted["portrait_sha256"] != portrait_hash:
         raise ValueError("Portrait changed between reconstruction and texture fitting")
-    native = deform_player_face.run(iso, fitted["selected_pid"], output / "reconstruction",
-                                    bfm, output / "native", output / "texture" / "fitted_face.png",
-                                    embed_texture=True)
+    selection = fitted["selection"]
+    ranked = [row["pid"] for row in fitted.get("candidates", [])]
+    if selected_pid is not None or not ranked:
+        ranked = [fitted["selected_pid"]]
+    rejected = []
+    for index, pid in enumerate(ranked):
+        texture_dir = output / ("texture" if index == 0 else f"texture-attempt-{index + 1}")
+        if index:
+            fitted = fit_player_face.run(iso, snapshot, texture_dir, limit=1, selected_pid=pid)
+            if fitted["portrait_sha256"] != portrait_hash:
+                raise ValueError("Portrait changed between reconstruction and texture fitting")
+        try:
+            native = deform_player_face.run(iso, pid, output / "reconstruction",
+                                            bfm, output / "native", texture_dir / "fitted_face.png",
+                                            embed_texture=True)
+            break
+        except deform_player_face.UnsafeDeformationError as error:
+            if selected_pid is not None:
+                raise
+            rejected.append({"pid": pid, "error": str(error)})
+            (output / "rejected_donors.json").write_text(json.dumps(rejected, indent=2), encoding="utf-8")
+    else:
+        raise deform_player_face.UnsafeDeformationError(
+            f"No ranked donor passed deformation safety checks; see {output / 'rejected_donors.json'}")
     report = {"portrait_sha256": model["portrait_sha256"], "selected_pid": fitted["selected_pid"],
-              "candidate_selection": fitted["selection"], "assets": native["assets"],
+              "candidate_selection": selection, "rejected_donors": rejected,
+              "texture_folder": str(texture_dir.resolve()), "assets": native["assets"],
               "deformation": native["deformation"],
               "status": "experimental offline preview; not in-game validated",
               "limitations": native["limitations"]}

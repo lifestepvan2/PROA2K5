@@ -170,6 +170,10 @@ def eye_surface_weight(screen: np.ndarray, donor: np.ndarray, eye_distance: floa
     return weight
 
 
+class UnsafeDeformationError(ValueError):
+    """This donor cannot safely accommodate the reconstructed face."""
+
+
 def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
            model: np.ndarray, *,
            surface: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[list[tuple[int, int, int]], dict]:
@@ -182,22 +186,22 @@ def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
     aligned, model_scale, rotation = landmark_registration(model, donor)
     residual = aligned - donor
     if np.max(np.linalg.norm(residual, axis=1)) > size * .1:
-        raise ValueError("3DMM and donor landmarks differ too much to fit safely")
+        raise UnsafeDeformationError("3DMM and donor landmarks differ too much to fit safely")
     eye_distance = np.linalg.norm(donor[36:42].mean(axis=0) - donor[42:48].mean(axis=0))
     if eye_distance < 8:
-        raise ValueError("Donor eye landmarks are too close")
+        raise UnsafeDeformationError("Donor eye landmarks are too close")
     nearest_depth = maximum_filter(depth, size=5, mode="constant", cval=-np.inf)
     xi = np.clip(np.rint(donor[:, 0]).astype(int), 0, size - 1)
     yi = np.clip(np.rint(donor[:, 1]).astype(int), 0, size - 1)
     donor_z = nearest_depth[yi, xi]
     valid = np.isfinite(donor_z)
     if np.count_nonzero(valid) < 60:
-        raise ValueError("Too many donor landmarks lack visible depth")
+        raise UnsafeDeformationError("Too many donor landmarks lack visible depth")
     model_z = model[:, 2] * model_scale * units_per_pixel
     offset = np.median(donor_z[valid] - model_z[valid])
     depth_delta = model_z[valid] + offset - donor_z[valid]
     if np.max(np.abs(depth_delta)) > extent * .15:
-        raise ValueError("3DMM and donor depths differ too much to fit safely")
+        raise UnsafeDeformationError("3DMM and donor depths differ too much to fit safely")
     points = donor / eye_distance
     field_xy = RBFInterpolator(points, residual, kernel="thin_plate_spline", smoothing=.005)
     field_z = RBFInterpolator(points[valid], depth_delta, kernel="thin_plate_spline", smoothing=.005)
@@ -224,7 +228,7 @@ def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
         sampled, covered = surface_depth(projected, triangles, queries)
         active = weight > .5
         if not active.any() or np.count_nonzero(covered & active) < np.count_nonzero(active) * .5:
-            raise ValueError("Reconstructed surface covers less than half of the visible fitting area")
+            raise UnsafeDeformationError("Reconstructed surface covers less than half of the visible fitting area")
         hull = cv2.convexHull(projected[:, :2].astype(np.float32))
         distance = np.array([cv2.pointPolygonTest(hull, tuple(map(float, point)), True) for point in queries])
         blend = np.clip(distance / 12, 0, 1)
@@ -247,11 +251,13 @@ def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
     delta = np.column_stack((xy[:, 0] * units_per_pixel, -xy[:, 1] * units_per_pixel, dz))
     delta *= weight[:, None]
     maximum = float(np.max(np.linalg.norm(delta, axis=1)))
-    if not np.isfinite(delta).all() or maximum > extent * .15:
-        raise ValueError("Face deformation exceeds the experimental displacement limit")
+    if not np.isfinite(delta).all():
+        raise ValueError("Face deformation contains non-finite displacements")
+    if maximum > extent * .15:
+        raise UnsafeDeformationError("Face deformation exceeds the experimental displacement limit")
     result = np.rint(positions + delta).astype(np.int64)
     if np.any(result < 0) or np.any(result > 65535):
-        raise ValueError("Face deformation exceeds packed coordinate range")
+        raise UnsafeDeformationError("Face deformation exceeds packed coordinate range")
     if surface_report is not None and comparable.any():
         dense_error = result[comparable, 2] - sampled[comparable]
         surface_report["dense_depth_rmse_native"] = float(np.sqrt(np.mean(dense_error ** 2)))

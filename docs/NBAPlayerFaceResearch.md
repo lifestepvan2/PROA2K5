@@ -314,6 +314,10 @@ landmarks. `--candidates N` changes the shortlist, `--include-pid N` adds a
 specific donor, and `--select-pid N` selects and includes a specific donor.
 This is not an exhaustive search, a guaranteed best likeness, or a league-wide
 PID assignment. Reusing an already allocated PID affects every player using it.
+Ranking also penalizes differences between an upper-quantile portrait skin
+sample and the donor neck texture's Lab colour. This is a lighting-sensitive
+heuristic, not a guarantee of matching skin colour, and uses the pristine
+donor rather than the roster's final body textures.
 
 Hair gets a small default ranking weight from a **dark-pixel silhouette
 heuristic**, not hairstyle recognition. Inspect `portrait_hair_mask.png`
@@ -335,6 +339,10 @@ For tilted faces the renderer uses an approximate detector-derived pose;
 occluded features and parts outside the reference remain unknown. A single
 three-quarter image of a *rendered donor* was used as an offline pose probe;
 real angled photos have not been independently validated.
+Dark pixels above the eyebrows are attenuated to reduce projected hair on
+the donor forehead, but this can also suppress genuine shadows.
+Exact-alpha native palette quantization can introduce substantial face
+speckling even when the unquantized atlas looks smooth.
 
 **Review only:** skin seams, hairstyle, eyebrows, gaze and facial expression
 may differ from the player; a low LOD can map the same atlas differently.
@@ -491,6 +499,11 @@ experiment, not a league-wide unique PID assignment. Open
 `native\preview\index.html`; `report.json` identifies the packages and
 limitations. The output directory must be new. A failed stage leaves its
 partial output for inspection and does not produce a completion report.
+For automatic selection, donors rejected by explicit deformation-safety
+checks are tried in ranking order; `rejected_donors.json` records those
+rejections, and later texture attempts have their own directories. An
+explicitly selected PID is never replaced, and unrelated failures are not
+retried. Exhaustion remains an error; the safety limits are not relaxed.
 The result is not installed into an ISO or validated in game.
 
 ## Candidate pipeline and gates

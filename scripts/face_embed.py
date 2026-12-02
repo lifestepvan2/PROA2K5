@@ -42,7 +42,7 @@ def embed(rgb, scale=1, pad=0.5):
     return f.normed_embedding, skin_lab(img, f)
 
 
-def skin_lab(img, f):
+def skin_lab(img, f, *, lightness_quantile=None):
     """Median CIELAB colour of the cheek/nose patch (below the eyes, above the mouth) of a detected face."""
     (ex0, ey0), (ex1, ey1), (nx, ny), (mx0, my0), (mx1, my1) = f.kps
     w = f.bbox[2] - f.bbox[0]
@@ -51,6 +51,11 @@ def skin_lab(img, f):
     x0, y0 = max(x0, 0), max(y0, 0)
     patch = img[y0:max(y1, y0 + 2), x0:max(x1, x0 + 2)]
     lab = cv2.cvtColor(patch, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(float)
+    if lightness_quantile is not None:
+        if not 0.1 <= lightness_quantile <= 0.9:
+            raise ValueError("Skin lightness quantile must be in 0.1..0.9")
+        low, high = np.quantile(lab[:, 0], [lightness_quantile - .1, lightness_quantile + .1])
+        lab = lab[(lab[:, 0] >= low) & (lab[:, 0] <= high)]
     return np.median(lab, axis=0)
 
 

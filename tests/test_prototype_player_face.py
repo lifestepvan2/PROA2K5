@@ -2,6 +2,7 @@ import sys
 import tempfile
 import unittest
 import hashlib
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -47,6 +48,68 @@ class PrototypeFaceTests(unittest.TestCase):
                 prototype.run(root / "iso", root / "portrait", root / "output",
                               root / "onnx", root / "bfm", root / "tri", root / "params")
             deform.assert_not_called()
+
+    def test_retries_only_safety_rejections_and_records_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "portrait").write_bytes(b"portrait")
+            digest = hashlib.sha256(b"portrait").hexdigest()
+            first = {"portrait_sha256": digest, "selected_pid": 7, "selection": "ranked",
+                     "candidates": [{"pid": 7}, {"pid": 8}]}
+            second = {"portrait_sha256": digest, "selected_pid": 8, "selection": "explicit"}
+            native = {"assets": {}, "deformation": {}, "limitations": []}
+            with patch.object(prototype.reconstruct_player_face, "run",
+                              return_value={"portrait_sha256": digest}), \
+                 patch.object(prototype.fit_player_face, "run", side_effect=[first, second]) as fit, \
+                 patch.object(prototype.deform_player_face, "run",
+                              side_effect=[prototype.deform_player_face.UnsafeDeformationError("unsafe"), native]):
+                report = prototype.run(root / "iso", root / "portrait", root / "output",
+                                       root / "onnx", root / "bfm", root / "tri", root / "params")
+            self.assertEqual(report["selected_pid"], 8)
+            self.assertEqual(report["candidate_selection"], "ranked")
+            self.assertEqual(report["rejected_donors"], [{"pid": 7, "error": "unsafe"}])
+            self.assertEqual(json.loads((root / "output" / "rejected_donors.json").read_text()),
+                             report["rejected_donors"])
+            self.assertEqual(fit.call_args.kwargs["selected_pid"], 8)
+
+    def test_explicit_donor_and_unrelated_errors_are_not_retried(self):
+        for selected_pid, error in ((7, prototype.deform_player_face.UnsafeDeformationError("unsafe")),
+                                    (None, ValueError("unrelated"))):
+            with self.subTest(selected_pid=selected_pid), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "portrait").write_bytes(b"portrait")
+                digest = hashlib.sha256(b"portrait").hexdigest()
+                fitted = {"portrait_sha256": digest, "selected_pid": 7, "selection": "ranked",
+                          "candidates": [{"pid": 7}, {"pid": 8}]}
+                with patch.object(prototype.reconstruct_player_face, "run",
+                                  return_value={"portrait_sha256": digest}), \
+                     patch.object(prototype.fit_player_face, "run", return_value=fitted) as fit, \
+                     patch.object(prototype.deform_player_face, "run", side_effect=error):
+                    with self.assertRaisesRegex(type(error), str(error)):
+                        prototype.run(root / "iso", root / "portrait", root / "output",
+                                      root / "onnx", root / "bfm", root / "tri", root / "params",
+                                      selected_pid=selected_pid)
+                    self.assertEqual(fit.call_count, 1)
+
+    def test_reports_when_every_ranked_donor_is_unsafe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "portrait").write_bytes(b"portrait")
+            digest = hashlib.sha256(b"portrait").hexdigest()
+            fitted = {"portrait_sha256": digest, "selected_pid": 7, "selection": "ranked",
+                      "candidates": [{"pid": 7}]}
+            with patch.object(prototype.reconstruct_player_face, "run",
+                              return_value={"portrait_sha256": digest}), \
+                 patch.object(prototype.fit_player_face, "run", return_value=fitted), \
+                 patch.object(prototype.deform_player_face, "run",
+                              side_effect=prototype.deform_player_face.UnsafeDeformationError("unsafe")):
+                with self.assertRaisesRegex(prototype.deform_player_face.UnsafeDeformationError,
+                                            "No ranked donor"):
+                    prototype.run(root / "iso", root / "portrait", root / "output",
+                                  root / "onnx", root / "bfm", root / "tri", root / "params")
+            self.assertEqual(json.loads((root / "output" / "rejected_donors.json").read_text()),
+                             [{"pid": 7, "error": "unsafe"}])
+            self.assertFalse((root / "output" / "report.json").exists())
 
 
 if __name__ == "__main__":

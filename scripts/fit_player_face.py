@@ -19,6 +19,7 @@ from scipy.spatial import Delaunay, QhullError
 
 import face_embed
 import preview_player_head as preview
+import skin_tones
 from inventory_lettering_iso import asset_hash
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,8 +40,12 @@ def detect(image: Image.Image) -> dict:
     eyes = np.asarray(face.kps[:2], dtype=np.float64) - padding
     if points.shape != (106, 2) or not np.isfinite(points).all() or np.linalg.norm(eyes[1] - eyes[0]) < 8:
         raise ValueError("Invalid or too-small dense face landmarks")
+    skin = face_embed.skin_lab(padded, face, lightness_quantile=.75)
+    if skin.shape != (3,) or not np.isfinite(skin).all():
+        raise ValueError("Invalid portrait complexion estimate")
     return {"points": points, "eyes": eyes, "embedding": np.asarray(face.normed_embedding),
-            "pose": np.asarray(face.pose, dtype=float), "score": float(face.det_score)}
+            "pose": np.asarray(face.pose, dtype=float), "score": float(face.det_score),
+            "skin_lab": np.array([skin[0] * 100 / 255, skin[1] - 128, skin[2] - 128])}
 
 
 def aligned(points: np.ndarray, eyes: np.ndarray) -> np.ndarray:
@@ -86,6 +91,11 @@ def hair_distance(a: np.ndarray, b: np.ndarray) -> float:
         raise ValueError("Hair mask dimensions differ")
     union = np.count_nonzero(a | b)
     return 0.0 if not union else 1 - np.count_nonzero(a & b) / union
+
+
+def donor_score(candidate: dict, hair_weight: float) -> float:
+    return (candidate["landmark_error"] + hair_weight * candidate["hair_error"]
+            + .003 * max(candidate["skin_error"] - 8, 0))
 
 
 def projection(part: dict, size: int, angles: tuple[float, float] = (0, 0)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -195,6 +205,13 @@ def image_warp(image: Image.Image, target: dict, donor: dict, shape: tuple[int, 
     valid = (mapx >= 0) & (mapy >= 0) & (mapx < rgb.shape[1] - 1) & (mapy < rgb.shape[0] - 1)
     mapped = cv2.remap(rgb, mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
     alpha = np.minimum(cv2.distanceTransform(valid.astype(np.uint8), cv2.DIST_L2, 5) / 10, 1)
+    eye_distance = np.linalg.norm(target["eyes"][1] - target["eyes"][0])
+    brow = target["points"][np.r_[43:52, 97:106]]
+    brow_top = np.percentile(brow[:, 1], 20)
+    forehead_weight = np.clip((brow_top + .04 * eye_distance - mapy) / (.15 * eye_distance), 0, 1)
+    lightness = cv2.cvtColor(mapped, cv2.COLOR_RGB2LAB)[..., 0].astype(float) * 100 / 255
+    skin_weight = np.clip((lightness - (target["skin_lab"][0] - 25)) / 10, 0, 1)
+    alpha *= 1 - forehead_weight * (1 - skin_weight)
     return mapped, alpha
 
 
@@ -334,6 +351,8 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
                 parts = preview.scene_parts(*found[b"SCNE", "hihead"][:2])
                 face = next(part for part in parts if part["material"] == "face")
                 atlas = preview.texture(found[b"TXTR", "face"], None, "face")
+                neck = preview.texture(found[b"TXTR", "neck"], None, "neck").convert("RGB")
+                neck_lab = skin_tones.skin_lab(neck)
                 rendered, depth = render_face(face, atlas)
                 landmarks = detect(rendered)
                 angles = (0.0, 0.0)
@@ -346,12 +365,14 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
                                    "landmark_error": fit_score(target, landmarks), "render": rendered,
                                    "atlas": atlas, "depth": depth, "face": face, "landmarks": landmarks,
                                    "angles": angles,
+                                   "skin_error": float(np.linalg.norm(target["skin_lab"] - neck_lab)),
+                                   "neck_lab": neck_lab.tolist(),
                                    "hair_error": hair_distance(target_hair, hair_mask(rendered, landmarks))})
             except (ValueError, KeyError, struct.error) as error:
                 failures.append({"pid": pid, "error": str(error)})
     if not candidates:
         raise ValueError(f"No candidate faces could be fitted: {failures}")
-    candidates.sort(key=lambda row: (row["landmark_error"] + hair_weight * row["hair_error"], row["pid"]))
+    candidates.sort(key=lambda row: (donor_score(row, hair_weight), row["pid"]))
     if selected_pid is not None:
         matches = [row for row in candidates if row["pid"] == selected_pid]
         if not matches:
@@ -375,11 +396,12 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         draw.text((x + 4, y + 4), f"PID {row['pid']}  shape {row['landmark_error']:.3f}  hair {row['hair_error']:.2f}", fill="black")
     sheet.save(output / "candidates.png")
     report = {"portrait": str(portrait_path.resolve()), "portrait_sha256": hashlib.sha256(portrait_path.read_bytes()).hexdigest(),
-              "selected_pid": best["pid"], "selection": "explicit" if selected_pid is not None else "landmark and hair error",
+              "selected_pid": best["pid"], "selection": "explicit" if selected_pid is not None else "landmark, hair and neck complexion error",
+              "portrait_skin_lab": target["skin_lab"].tolist(),
               "hair_weight": hair_weight, "portrait_hair_mask_fraction": float(target_hair.mean()),
               "projection_pitch_yaw_degrees": best["angles"],
               "portrait_pose_estimate": target["pose"].tolist(), "portrait_detection_score": target["score"],
-              "candidates": [{k: row[k] for k in ("pid", "embedding_similarity", "landmark_error", "hair_error")}
+              "candidates": [{k: row[k] for k in ("pid", "embedding_similarity", "landmark_error", "hair_error", "skin_error", "neck_lab")}
                              for row in candidates], "failures": failures,
               "limitations": ["Unverified front projection, UV wrapping, visibility, expression and hair.",
                               "Separate eye/teeth/mouth tiles retain the donor's appearance.",

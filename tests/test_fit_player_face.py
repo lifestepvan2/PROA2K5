@@ -2,6 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -29,10 +30,25 @@ class FaceFitTests(unittest.TestCase):
         b["points"][70] += [2, 4]
         self.assertGreater(fit.fit_score(a, b), .01)
 
+    def test_donor_selection_penalizes_mismatched_neck_complexion(self):
+        darker = {"landmark_error": .055, "hair_error": .68, "skin_error": 23}
+        matching = {"landmark_error": .081, "hair_error": .42, "skin_error": 8}
+        self.assertLess(fit.donor_score(matching, .05), fit.donor_score(darker, .05))
+
+    def test_complexion_sample_limits_shadow_influence(self):
+        image = np.full((100, 100, 3), (150, 180, 200), dtype=np.uint8)
+        image[42:55, 38:62] = (40, 50, 60)
+        face = SimpleNamespace(bbox=np.array([20, 10, 80, 90]),
+                               kps=np.array([[38, 30], [62, 30], [50, 45], [42, 65], [58, 65]]))
+        median = fit.face_embed.skin_lab(image, face)
+        brighter = fit.face_embed.skin_lab(image, face, lightness_quantile=.75)
+        self.assertGreater(brighter[0], median[0])
+
     def test_identity_warp_samples_portrait_and_feathers_boundary(self):
         rng = np.random.default_rng(11)
         points = rng.uniform(18, 82, (106, 2))
-        face = {"points": points, "eyes": np.array([[35., 40.], [65., 40.]])}
+        face = {"points": points, "eyes": np.array([[35., 40.], [65., 40.]]),
+                "skin_lab": np.array([10., 0., 0.])}
         gradient = np.zeros((100, 100, 3), dtype=np.uint8)
         gradient[..., 0] = np.arange(100)[None, :]
         gradient[..., 1] = np.arange(100)[:, None]
@@ -40,6 +56,19 @@ class FaceFitTests(unittest.TestCase):
         self.assertAlmostEqual(float(mapped[50, 50, 0]), 50, delta=1)
         self.assertAlmostEqual(float(mapped[50, 50, 1]), 50, delta=1)
         self.assertEqual(alpha[0, 0], 0)
+        self.assertEqual(alpha[50, 50], 1)
+
+    def test_forehead_hair_is_not_projected_as_skin(self):
+        rng = np.random.default_rng(11)
+        points = rng.uniform(30, 70, (106, 2))
+        points[np.r_[43:52, 97:106], 1] = 30
+        face = {"points": points, "eyes": np.array([[35., 40.], [65., 40.]]),
+                "skin_lab": np.array([70., 0., 0.])}
+        image = np.full((100, 100, 3), 180, dtype=np.uint8)
+        image[18:27, 46:56] = 20
+        _, alpha = fit.image_warp(Image.fromarray(image), face, face, (100, 100))
+        self.assertLess(alpha[22, 50], .05)
+        self.assertGreater(alpha[22, 40], .1)
         self.assertEqual(alpha[50, 50], 1)
 
     def test_inverse_projection_preserves_alpha_and_eye_tiles(self):
