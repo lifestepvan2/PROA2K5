@@ -322,7 +322,13 @@ poses can invalidate it. `--hair-weight 0` disables its influence.
 
 For each visible high-face UV triangle, the fitter projects landmark-warped
 portrait pixels back onto the native atlas, checks the approximate front depth,
-and feathers the boundary. Separate eye/teeth/mouth tiles are deliberately
+matches low-frequency portrait colour towards the donor atlas, and feathers
+the boundary. The donor atlas, not the portrait, is the colour reference:
+arm and leg textures are not changed. This experiment reads the pristine
+donor, not the generated skin-tone plan or workspace, so a later build with
+different body colours must first establish the correct face-atlas reference
+and precedence. The coverage PNG shows the final blend opacity.
+Separate eye/teeth/mouth tiles are deliberately
 preserved from the donor because the first projection experiment damaged the
 eyes. The sides, hair and other uncovered pixels also remain donor artwork.
 For tilted faces the renderer uses an approximate detector-derived pose;
@@ -430,10 +436,14 @@ the ISO, any roster, player assets or texture workspace.
 
 `deform_player_face.py` takes a freshly generated, fingerprinted 3DDFA
 reconstruction and aligns its 68 landmark coordinates to an automatically
-detected donor-head rendering. A regularized smooth displacement moves the
-visible native high-face vertices toward the model's landmark positions and
-estimated depths, fading outside the landmark hull and leaving hidden vertices
-untouched. Output slots that reuse a VIF source must agree; the original
+detected donor-head rendering. A regularized smooth displacement moves
+visible native high-face vertices toward the model's landmark positions;
+depth is sampled from the aligned reconstructed triangles, with landmark
+interpolation where the surface has no coverage. Dense fitting fades around
+the eyes to avoid disrupting their separate geometry and outside the
+reconstruction boundary, and hidden vertices remain untouched. The report
+records coverage and depth errors on the fully fitted sample, not the
+quality of the entire profile. Output slots that reuse a VIF source must agree; the original
 topology, UVs and other VIF bytes remain intact. The upstream 3DMM keypoint
 table contains one landmark whose Z references a different vertex than X/Y;
 the importer preserves its actual component indices rather than assuming
@@ -461,6 +471,8 @@ The result was visually inspected in the offline viewer, not in the game.
 The low view remains the original fallback; separate eyes, normals,
 hair/scalp, neck and animation were not adapted. Eye, mouth and landmark
 correspondence and the assumed local-space depth scale remain approximations.
+The denser deformation may increase animation artifacts; preserving binding
+metadata does not establish that it is safe in motion.
 No quality threshold, production installation or animation compatibility is
 established by successful serialization.
 

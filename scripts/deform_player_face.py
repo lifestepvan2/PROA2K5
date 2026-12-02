@@ -1,6 +1,6 @@
 """Experimental 3DMM-to-donor position transfer for offline review only."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import json
 import struct
@@ -49,7 +49,33 @@ def reconstruction_landmarks(folder: Path, bfm_path: Path) -> np.ndarray:
     return vertices[indices, np.arange(3)]
 
 
-def align_landmarks(model: np.ndarray, donor: np.ndarray) -> tuple[np.ndarray, float]:
+def reconstruction_surface(folder: Path) -> tuple[np.ndarray, np.ndarray]:
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    obj = (folder / "face.obj").read_bytes()
+    if hashlib.sha256(obj).hexdigest() != report.get("mesh_sha256"):
+        raise ValueError("Reconstructed mesh fingerprint missing or different")
+    vertices, triangles = [], []
+    for line in obj.decode("ascii").splitlines():
+        fields = line.split()
+        if fields and fields[0] == "v":
+            if len(fields) != 4:
+                raise ValueError("Invalid reconstructed vertex")
+            vertices.append([float(value) for value in fields[1:]])
+        elif fields and fields[0] == "f":
+            if len(fields) != 4:
+                raise ValueError("Expected triangular reconstructed faces")
+            triangles.append([int(value.split("/")[0]) - 1 for value in fields[1:]])
+    vertices = np.asarray(vertices, dtype=float)
+    triangles = np.asarray(triangles, dtype=np.int64)
+    if (vertices.shape != (38365, 3) or triangles.shape != (76073, 3)
+            or not np.isfinite(vertices).all() or triangles.min() < 0
+            or triangles.max() >= len(vertices)
+            or report.get("vertices") != len(vertices) or report.get("triangles") != len(triangles)):
+        raise ValueError("Invalid reconstructed face surface")
+    return vertices, triangles
+
+
+def landmark_registration(model: np.ndarray, donor: np.ndarray) -> tuple[np.ndarray, float, np.ndarray]:
     if (model.shape != (68, 3) or donor.shape != (68, 2)
             or not np.isfinite(model).all() or not np.isfinite(donor).all()):
         raise ValueError("Expected finite 68-point 3DMM and donor landmarks")
@@ -67,7 +93,52 @@ def align_landmarks(model: np.ndarray, donor: np.ndarray) -> tuple[np.ndarray, f
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("Could not align face landmarks")
     aligned = scale * a @ rotation + target.mean(axis=0)
-    return np.column_stack((aligned[:, 0], -aligned[:, 1])), scale
+    return np.column_stack((aligned[:, 0], -aligned[:, 1])), scale, rotation
+
+
+def align_landmarks(model: np.ndarray, donor: np.ndarray) -> tuple[np.ndarray, float]:
+    aligned, scale, _ = landmark_registration(model, donor)
+    return aligned, scale
+
+
+def surface_depth(vertices: np.ndarray, triangles: np.ndarray,
+                  points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Interpolate the foremost reconstructed triangle at each screen point."""
+    if (vertices.ndim != 2 or vertices.shape[1] != 3 or triangles.ndim != 2
+            or triangles.shape[1] != 3 or not len(triangles) or points.ndim != 2
+            or points.shape[1] != 2 or not np.isfinite(vertices).all()
+            or not np.isfinite(points).all() or not np.issubdtype(triangles.dtype, np.integer)
+            or triangles.min() < 0
+            or triangles.max() >= len(vertices)):
+        raise ValueError("Invalid reconstructed surface or sample points")
+    projected = vertices[triangles]
+    cell_size = max(float(np.ptp(vertices[:, :2], axis=0).max()) / 64, 1)
+    low = np.floor(projected[:, :, :2].min(axis=1) / cell_size).astype(np.int64)
+    high = np.floor(projected[:, :, :2].max(axis=1) / cell_size).astype(np.int64)
+    if np.sum(np.prod(high - low + 1, axis=1)) > 5_000_000:
+        raise ValueError("Reconstructed surface spatial index is too large")
+    cells = defaultdict(list)
+    for index, (first, last) in enumerate(zip(low, high)):
+        for x in range(first[0], last[0] + 1):
+            for y in range(first[1], last[1] + 1):
+                cells[x, y].append(index)
+    depth = np.full(len(points), -np.inf)
+    for index, point in enumerate(points):
+        key = tuple(np.floor(point / cell_size).astype(np.int64))
+        if key not in cells:
+            continue
+        candidate = projected[cells[key]]
+        a, b, c = candidate[:, 0], candidate[:, 1], candidate[:, 2]
+        x, y = point
+        den = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+        safe = np.where(np.abs(den) > 1e-10, den, 1)
+        wa = ((b[:, 1] - c[:, 1]) * (x - c[:, 0]) + (c[:, 0] - b[:, 0]) * (y - c[:, 1])) / safe
+        wb = ((c[:, 1] - a[:, 1]) * (x - c[:, 0]) + (a[:, 0] - c[:, 0]) * (y - c[:, 1])) / safe
+        wc = 1 - wa - wb
+        inside = (np.abs(den) > 1e-10) & (wa >= -1e-6) & (wb >= -1e-6) & (wc >= -1e-6)
+        if inside.any():
+            depth[index] = np.max((wa * a[:, 2] + wb * b[:, 2] + wc * c[:, 2])[inside])
+    return depth, np.isfinite(depth)
 
 
 def landmark68(image) -> np.ndarray:
@@ -84,15 +155,31 @@ def landmark68(image) -> np.ndarray:
     return points
 
 
+def eye_surface_weight(screen: np.ndarray, donor: np.ndarray, eye_distance: float) -> np.ndarray:
+    weight = np.ones(len(screen))
+    for indexes in (slice(36, 42), slice(42, 48)):
+        eye = donor[indexes]
+        center = eye.mean(axis=0)
+        width = max(float(np.ptp(eye[:, 0])), eye_distance * .15)
+        radius_x = width * .8 + eye_distance * .05
+        radius_y = max(width * .65, eye_distance * .18)
+        radius = np.sqrt(((screen[:, 0] - center[0]) / radius_x) ** 2
+                         + ((screen[:, 1] - center[1]) / radius_y) ** 2)
+        fade = np.clip((radius - 1) / .6, 0, 1)
+        weight *= fade * fade * (3 - 2 * fade)
+    return weight
+
+
 def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
-           model: np.ndarray) -> tuple[list[tuple[int, int, int]], dict]:
+           model: np.ndarray, *,
+           surface: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[list[tuple[int, int, int]], dict]:
     if depth.ndim != 2 or depth.shape[0] != depth.shape[1]:
         raise ValueError("Expected a square donor depth buffer")
     size = depth.shape[0]
     positions, screen, _ = fit.projection(part, size)
     extent = max(np.ptp(positions[:, 0]), np.ptp(positions[:, 1]))
     units_per_pixel = extent / (size * .82)
-    aligned, model_scale = align_landmarks(model, donor)
+    aligned, model_scale, rotation = landmark_registration(model, donor)
     residual = aligned - donor
     if np.max(np.linalg.norm(residual, axis=1)) > size * .1:
         raise ValueError("3DMM and donor landmarks differ too much to fit safely")
@@ -126,6 +213,37 @@ def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
     weight = np.maximum(0, 1 - outside[y, x] / (size * .04)) * visible * inside_image
     xy = field_xy(screen / eye_distance)
     dz = field_z(screen / eye_distance)
+    surface_report = None
+    if surface is not None:
+        vertices, triangles = surface
+        target = np.column_stack((donor[:, 0], -donor[:, 1]))
+        projected = model_scale * (vertices[:, :2] - model[:, :2].mean(axis=0)) @ rotation + target.mean(axis=0)
+        projected[:, 1] *= -1
+        projected = np.column_stack((projected, vertices[:, 2] * model_scale * units_per_pixel + offset))
+        queries = screen + xy
+        sampled, covered = surface_depth(projected, triangles, queries)
+        active = weight > .5
+        if not active.any() or np.count_nonzero(covered & active) < np.count_nonzero(active) * .5:
+            raise ValueError("Reconstructed surface covers less than half of the visible fitting area")
+        hull = cv2.convexHull(projected[:, :2].astype(np.float32))
+        distance = np.array([cv2.pointPolygonTest(hull, tuple(map(float, point)), True) for point in queries])
+        blend = np.clip(distance / 12, 0, 1)
+        blend = blend * blend * (3 - 2 * blend) * covered
+        eye_weight = eye_surface_weight(screen, donor, eye_distance)
+        blend *= eye_weight
+        surface_delta = np.zeros_like(dz)
+        surface_delta[covered] = sampled[covered] - positions[covered, 2]
+        comparable = covered & (blend >= .999) & (weight >= .999)
+        if comparable.any():
+            landmark_error = positions[comparable, 2] + dz[comparable] - sampled[comparable]
+        dz = dz * (1 - blend) + surface_delta * blend
+        surface_report = {"active_slots": int(np.count_nonzero(active)),
+                          "covered_active_slots": int(np.count_nonzero(covered & active)),
+                          "fully_weighted_active_slots": int(np.count_nonzero((blend >= .999) & active)),
+                          "eye_guarded_active_slots": int(np.count_nonzero((eye_weight < .999) & active)),
+                          "comparison_slots": int(np.count_nonzero(comparable))}
+        if comparable.any():
+            surface_report["landmark_depth_rmse_native"] = float(np.sqrt(np.mean(landmark_error ** 2)))
     delta = np.column_stack((xy[:, 0] * units_per_pixel, -xy[:, 1] * units_per_pixel, dz))
     delta *= weight[:, None]
     maximum = float(np.max(np.linalg.norm(delta, axis=1)))
@@ -134,12 +252,18 @@ def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
     result = np.rint(positions + delta).astype(np.int64)
     if np.any(result < 0) or np.any(result > 65535):
         raise ValueError("Face deformation exceeds packed coordinate range")
-    return [tuple(map(int, row)) for row in result], {
+    if surface_report is not None and comparable.any():
+        dense_error = result[comparable, 2] - sampled[comparable]
+        surface_report["dense_depth_rmse_native"] = float(np.sqrt(np.mean(dense_error ** 2)))
+    report = {
         "landmark_rms_pixels": float(np.sqrt(np.mean(np.sum(residual ** 2, axis=1)))),
         "max_displacement_native": maximum, "face_extent_native": float(extent),
         "modified_output_slots": int(np.count_nonzero(np.any(result != positions, axis=1))),
         "depth_landmarks": int(np.count_nonzero(valid)),
     }
+    if surface_report is not None:
+        report["dense_surface"] = surface_report
+    return [tuple(map(int, row)) for row in result], report
 
 
 def embed_face(asset: bytes, master: Image.Image) -> tuple[bytes, dict]:
@@ -197,7 +321,7 @@ def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path |
         atlas = preview.texture(resources[b"TXTR", "face"], None, "face")
     image, depth = fit.render_face(part, atlas)
     donor = landmark68(image)
-    positions, detail = deform(part, depth, donor, model)
+    positions, detail = deform(part, depth, donor, model, surface=reconstruction_surface(folder))
     face_streams = [(start, size) for name, start, size in preview.scene_streams(scene, system)
                     if name == "face"]
     if len(face_streams) != 1:

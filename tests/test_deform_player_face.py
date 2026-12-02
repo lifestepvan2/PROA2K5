@@ -49,6 +49,50 @@ class FaceDeformationTests(unittest.TestCase):
         self.assertGreater(report["modified_output_slots"], 0)
         self.assertEqual(changed[-1], tuple(vertices[-1]))
 
+    def test_surface_depth_interpolates_frontmost_triangle_and_rejects_outside(self):
+        vertices = np.array([[0, 0, 0], [2, 0, 2], [0, 2, 4],
+                             [0, 0, 10], [2, 0, 10], [0, 2, 10]], dtype=float)
+        triangles = np.array([[0, 1, 2], [3, 4, 5]])
+        z, covered = deform.surface_depth(vertices, triangles, np.array([[.5, .5], [3, 3]]))
+        self.assertEqual(z[0], 10)
+        self.assertTrue(covered[0])
+        self.assertFalse(covered[1])
+
+    def test_surface_depth_finds_large_foreground_triangle_beyond_nearest_centroids(self):
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0],
+                             [-10, -10, 100], [100, -10, 100], [-10, 100, 100]], dtype=float)
+        triangles = np.array([[0, 1, 2]] * 40 + [[3, 4, 5]])
+        z, covered = deform.surface_depth(vertices, triangles, np.array([[.2, .2]]))
+        self.assertTrue(covered[0])
+        self.assertAlmostEqual(z[0], 100)
+
+    def test_dense_surface_moves_profile_between_landmarks(self):
+        donor, model = controls()
+        xs, ys = np.meshgrid(np.linspace(20000, 45000, 20), np.linspace(20000, 45000, 20))
+        vertices = np.column_stack((xs.ravel(), ys.ravel(), np.full(xs.size, 35000))).astype(int)
+        part = {"positions": vertices.tolist(), "uvs": [(32768, 32768)] * len(vertices)}
+        depth = np.full((512, 512), 35000.0)
+        surface = (np.array([[-3, -3, 0], [3, -3, 0], [3, 3, 0], [-3, 3, 0], [0, 0, .2]]),
+                   np.array([[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]))
+        baseline, _ = deform.deform(part, depth, donor, model)
+        updated, report = deform.deform(part, depth, donor, model, surface=surface)
+        center = np.argmin(np.sum((vertices[:, :2] - 32768) ** 2, axis=1))
+        self.assertGreater(updated[center][2], baseline[center][2] + 500)
+        self.assertGreater(report["dense_surface"]["covered_active_slots"], 0)
+        _, screen, _ = deform.fit.projection(part, 512)
+        eye_distance = np.linalg.norm(donor[36:42].mean(axis=0) - donor[42:48].mean(axis=0))
+        protected = deform.eye_surface_weight(screen, donor, eye_distance) == 0
+        self.assertTrue(protected.any())
+        np.testing.assert_array_equal(np.asarray(updated)[protected], np.asarray(baseline)[protected])
+
+    def test_dense_surface_fades_away_from_eye_centres(self):
+        donor, _ = controls()
+        eye_distance = np.linalg.norm(donor[36:42].mean(axis=0) - donor[42:48].mean(axis=0))
+        points = np.vstack((donor[36:42].mean(axis=0), donor[42:48].mean(axis=0), [256, 330]))
+        weight = deform.eye_surface_weight(points, donor, eye_distance)
+        np.testing.assert_array_equal(weight[:2], [0, 0])
+        self.assertEqual(weight[2], 1)
+
     def test_rejects_bad_landmarks_and_unverified_mesh(self):
         donor, model = controls()
         model[0] = np.nan
@@ -60,6 +104,8 @@ class FaceDeformationTests(unittest.TestCase):
             (path / "face.obj").write_text("v 0 0 0\n", encoding="ascii")
             with self.assertRaisesRegex(ValueError, "fingerprint"):
                 deform.reconstruction_landmarks(path, path / "unused.pkl")
+            with self.assertRaisesRegex(ValueError, "fingerprint"):
+                deform.reconstruction_surface(path)
 
     def test_landmark_coordinates_can_reference_different_vertices(self):
         with tempfile.TemporaryDirectory() as temporary:
