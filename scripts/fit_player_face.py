@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw
 from scipy.spatial import Delaunay, QhullError
 
 import face_embed
+import face_parsing
 import preview_player_head as preview
 import skin_tones
 from inventory_lettering_iso import asset_hash
@@ -169,7 +170,8 @@ def forehead(points: np.ndarray, eyes: np.ndarray) -> np.ndarray:
     return np.column_stack((np.linspace(left, right, 7), np.full(7, top)))
 
 
-def image_warp(image: Image.Image, target: dict, donor: dict, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+def image_warp(image: Image.Image, target: dict, donor: dict, shape: tuple[int, int], *,
+               portrait_mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Map the portrait to the donor's projected landmark triangles."""
     source = np.vstack((target["points"], forehead(target["points"], target["eyes"])))
     dest = np.vstack((donor["points"], forehead(donor["points"], donor["eyes"])))
@@ -205,6 +207,12 @@ def image_warp(image: Image.Image, target: dict, donor: dict, shape: tuple[int, 
     valid = (mapx >= 0) & (mapy >= 0) & (mapx < rgb.shape[1] - 1) & (mapy < rgb.shape[0] - 1)
     mapped = cv2.remap(rgb, mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
     alpha = np.minimum(cv2.distanceTransform(valid.astype(np.uint8), cv2.DIST_L2, 5) / 10, 1)
+    if portrait_mask is not None:
+        if (portrait_mask.shape != rgb.shape[:2] or not np.isfinite(portrait_mask).all()
+                or np.any(portrait_mask < 0) or np.any(portrait_mask > 1)):
+            raise ValueError("Invalid portrait face mask")
+        alpha *= cv2.remap(portrait_mask.astype(np.float32), mapx, mapy, cv2.INTER_LINEAR,
+                           borderMode=cv2.BORDER_CONSTANT)
     eye_distance = np.linalg.norm(target["eyes"][1] - target["eyes"][0])
     brow = target["points"][np.r_[43:52, 97:106]]
     brow_top = np.percentile(brow[:, 1], 20)
@@ -327,7 +335,7 @@ def shortlist(embedding: np.ndarray, entries: dict, limit: int, include: list[in
 
 def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         include: list[int] | None = None, selected_pid: int | None = None,
-        hair_weight: float = .05) -> dict:
+        hair_weight: float = .05, parser_model: Path | None = None) -> dict:
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     if not math.isfinite(hair_weight) or not 0 <= hair_weight <= 1:
@@ -337,6 +345,7 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         rgba = file.convert("RGBA")
         portrait.paste(rgba, mask=rgba.getchannel("A"))
     target = detect(portrait)
+    portrait_mask = face_parsing.portrait_mask(portrait, target, parser_model) if parser_model is not None else None
     target_hair = hair_mask(portrait, target)
     candidates = []
     failures = []
@@ -380,7 +389,8 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         best = matches[0]
     else:
         best = candidates[0]
-    mapped, alpha = image_warp(portrait, target, best["landmarks"], best["depth"].shape)
+    mapped, alpha = image_warp(portrait, target, best["landmarks"], best["depth"].shape,
+                               portrait_mask=portrait_mask)
     atlas, coverage = project_atlas(best["atlas"], mapped, alpha, best["face"], best["depth"],
                                     angles=best["angles"])
     output.mkdir(parents=True)
@@ -388,6 +398,8 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
     atlas.save(atlas_path)
     Image.fromarray(np.uint8(np.clip(coverage * 255, 0, 255))).save(output / "atlas_coverage.png")
     Image.fromarray(target_hair.astype(np.uint8) * 255).save(output / "portrait_hair_mask.png")
+    if portrait_mask is not None:
+        Image.fromarray(np.uint8(np.rint(portrait_mask * 255))).save(output / "portrait_face_mask.png")
     sheet = Image.new("RGB", (4 * 256, math.ceil(len(candidates) / 4) * 280), "white")
     draw = ImageDraw.Draw(sheet)
     for i, row in enumerate(candidates):
@@ -398,6 +410,7 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
     report = {"portrait": str(portrait_path.resolve()), "portrait_sha256": hashlib.sha256(portrait_path.read_bytes()).hexdigest(),
               "selected_pid": best["pid"], "selection": "explicit" if selected_pid is not None else "landmark, hair and neck complexion error",
               "portrait_skin_lab": target["skin_lab"].tolist(),
+              "portrait_parser_sha256": face_parsing.MODEL_SHA256 if parser_model is not None else None,
               "hair_weight": hair_weight, "portrait_hair_mask_fraction": float(target_hair.mean()),
               "projection_pitch_yaw_degrees": best["angles"],
               "portrait_pose_estimate": target["pose"].tolist(), "portrait_detection_score": target["score"],
@@ -422,10 +435,12 @@ def main() -> None:
     parser.add_argument("--include-pid", type=int, action="append", default=[], help="Also test this donor PID")
     parser.add_argument("--select-pid", type=int, help="Choose an included/tested PID instead of the best landmark score")
     parser.add_argument("--hair-weight", type=float, default=.05, help="Weight for experimental dark-hair silhouette distance (0 disables)")
+    parser.add_argument("--parser-model", type=Path, help="Verified local face parsing ONNX model")
     args = parser.parse_args()
     try:
         report = run(args.iso_source, args.portrait, args.out, limit=args.candidates,
-                     include=args.include_pid, selected_pid=args.select_pid, hair_weight=args.hair_weight)
+                     include=args.include_pid, selected_pid=args.select_pid, hair_weight=args.hair_weight,
+                     parser_model=args.parser_model)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'preview' / 'index.html'}")
     except (OSError, ValueError, struct.error) as error:

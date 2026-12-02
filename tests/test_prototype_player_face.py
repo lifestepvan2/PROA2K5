@@ -64,13 +64,15 @@ class PrototypeFaceTests(unittest.TestCase):
                  patch.object(prototype.deform_player_face, "run",
                               side_effect=[prototype.deform_player_face.UnsafeDeformationError("unsafe"), native]):
                 report = prototype.run(root / "iso", root / "portrait", root / "output",
-                                       root / "onnx", root / "bfm", root / "tri", root / "params")
+                                       root / "onnx", root / "bfm", root / "tri", root / "params",
+                                       parser_model=root / "parser")
             self.assertEqual(report["selected_pid"], 8)
             self.assertEqual(report["candidate_selection"], "ranked")
             self.assertEqual(report["rejected_donors"], [{"pid": 7, "error": "unsafe"}])
             self.assertEqual(json.loads((root / "output" / "rejected_donors.json").read_text()),
                              report["rejected_donors"])
             self.assertEqual(fit.call_args.kwargs["selected_pid"], 8)
+            self.assertEqual(fit.call_args.kwargs["parser_model"], root / "parser")
 
     def test_explicit_donor_and_unrelated_errors_are_not_retried(self):
         for selected_pid, error in ((7, prototype.deform_player_face.UnsafeDeformationError("unsafe")),

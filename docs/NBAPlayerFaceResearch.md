@@ -344,6 +344,25 @@ the donor forehead, but this can also suppress genuine shadows.
 Exact-alpha native palette quantization can introduce substantial face
 speckling even when the unquantized atlas looks smooth.
 
+For a review-only cleanup experiment, pass `--parser-model PATH` to either
+`fit_player_face.py` or `prototype_player_face.py`. The supplied ONNX model
+is checked against the SHA-256 recorded in `face_parsing.py`. Its predicted
+face, eyebrow, eye, nose and lip regions restrict the portrait projection;
+predicted hair, headwear and background are left as donor pixels. The
+`portrait_face_mask.png` output shows the mask. Predictions can be wrong,
+especially with unusual lighting or occlusions, and this does not remove
+hair or headbands from donor geometry. Omit the option for the previous
+behaviour.
+
+The verified model is the separately obtained
+[face-parsing ResNet18 ONNX](https://huggingface.co/jbrownkramer/face-parsing/tree/4be031c61a22e801ab389ab9ccf954781772fd42)
+from [yakhyo/face-parsing](https://github.com/yakhyo/face-parsing). Its code
+and model card state MIT licensing, but the upstream training data
+[CelebAMask-HQ](https://github.com/switchablenorms/CelebAMask-HQ#dataset-agreement)
+restricts use to non-commercial research. Review applicable permissions
+before using or distributing generated outputs. The model is not bundled or
+downloaded by the pipeline.
+
 **Review only:** skin seams, hairstyle, eyebrows, gaze and facial expression
 may differ from the player; a low LOD can map the same atlas differently.
 Quantization can add visible grain because this face format has only 256

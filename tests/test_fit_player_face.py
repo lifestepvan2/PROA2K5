@@ -71,6 +71,20 @@ class FaceFitTests(unittest.TestCase):
         self.assertGreater(alpha[22, 40], .1)
         self.assertEqual(alpha[50, 50], 1)
 
+    def test_portrait_mask_excludes_occluded_pixels_without_touching_other_features(self):
+        rng = np.random.default_rng(11)
+        points = rng.uniform(18, 82, (106, 2))
+        face = {"points": points, "eyes": np.array([[35., 40.], [65., 40.]]),
+                "skin_lab": np.array([10., 0., 0.])}
+        image = Image.new("RGB", (100, 100), (180, 160, 140))
+        mask = np.ones((100, 100), dtype=np.float32)
+        mask[35:45, 35:45] = 0
+        _, alpha = fit.image_warp(image, face, face, (100, 100), portrait_mask=mask)
+        self.assertEqual(alpha[40, 40], 0)
+        self.assertEqual(alpha[50, 50], 1)
+        with self.assertRaisesRegex(ValueError, "Invalid portrait face mask"):
+            fit.image_warp(image, face, face, (100, 100), portrait_mask=mask[:50])
+
     def test_inverse_projection_preserves_alpha_and_eye_tiles(self):
         atlas = Image.new("RGBA", (256, 256), (10, 20, 30, 42))
         _, depth = fit.render_face(quad(), atlas, 128)
