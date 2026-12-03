@@ -583,8 +583,13 @@ The original portrait supplies eye landmarks and semantic eye masks. Small,
 feathered eye patches are restored from that photograph, locally colour-matched
 to albedo skin with positive linear-light gains and highlight rolloff. This
 restores visible eye detail, **not** hidden anatomy or new gaze; source lighting
-can remain inside the patches. Missing eye masks or reliable surrounding skin
-fail explicitly rather than silently accepting empty eyes.
+can remain inside the patches. If a nearly closed eye lacks a semantic eye
+mask, original-photo dense landmarks may bound its visible eyelid instead.
+This route requires a usable contour intersecting parsed skin/eye pixels,
+excludes hair/headwear/background and emits a warning plus provenance.
+Unusable contours or missing reliable surrounding skin still fail explicitly
+rather than silently accepting empty eyes. This allowed the Chase Johnson
+holdout to complete without synthesizing an open eye.
 
 Outputs include `source_albedo.png`, editable `corrected.png`,
 `eye_restore_mask.png`, `skin_weight.png` and hashed provenance in `report.json`.

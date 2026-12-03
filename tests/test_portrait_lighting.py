@@ -87,6 +87,20 @@ class PortraitLightingTests(unittest.TestCase):
         highlighted, _, _ = lighting.restore_albedo_eyes(
             Image.fromarray(brighter), Image.fromarray(dim), labels, np.ones((96, 96)), eyes)
         self.assertLess(np.asarray(highlighted)[35, 30].max(), 250)
+        contours = np.array([[[25, 34], [35, 34], [35, 36], [25, 36], [30, 35]]] * 2, dtype=float)
+        contours[1, :, 0] += 35
+        contours = np.tile(contours, (1, 2, 1))
+        with self.assertWarnsRegex(RuntimeWarning, "visible landmark-bounded eyelids"):
+            closed, closed_mask, closed_report = lighting.restore_albedo_eyes(
+                Image.fromarray(albedo), Image.fromarray(original), np.ones((96, 96)),
+                np.ones((96, 96)), eyes, eye_contours=contours)
+        self.assertEqual(closed_mask[35, 30], 1)
+        self.assertEqual(closed_report["eyes"][0]["mask_source"], "dense visible eyelid")
+        np.testing.assert_array_equal(np.asarray(closed)[closed_mask == 0], albedo[closed_mask == 0])
+        with self.assertRaisesRegex(ValueError, "No usable parsed eye"):
+            lighting.restore_albedo_eyes(Image.fromarray(albedo), Image.fromarray(original),
+                                         np.full((96, 96), 17), np.ones((96, 96)), eyes,
+                                         eye_contours=contours)
 
     def test_prepares_both_albedo_spaces_as_provenance_bound_texture_inputs(self):
         import fit_player_face

@@ -182,13 +182,18 @@ def match_skin(image: Image.Image, skin_weight: np.ndarray,
 
 
 def restore_albedo_eyes(albedo: Image.Image, original: Image.Image, labels: np.ndarray,
-                        skin_weight: np.ndarray, eyes: np.ndarray) -> tuple[Image.Image, np.ndarray, dict]:
+                        skin_weight: np.ndarray, eyes: np.ndarray, *,
+                        eye_contours: np.ndarray | None = None) -> tuple[Image.Image, np.ndarray, dict]:
     if albedo.size != original.size or labels.shape != (original.height, original.width):
         raise ValueError("Albedo, portrait and eye labels must have matching dimensions")
     weight = validate_map(skin_weight, labels.shape, "skin_weight")
     eyes = np.asarray(eyes, dtype=float)
     if eyes.shape != (2, 2) or not np.isfinite(eyes).all():
         raise ValueError("Invalid eye landmarks")
+    if eye_contours is not None:
+        eye_contours = np.asarray(eye_contours, dtype=float)
+        if eye_contours.shape != (2, 10, 2) or not np.isfinite(eye_contours).all():
+            raise ValueError("Invalid dense eye contours")
     distance = np.linalg.norm(eyes[1] - eyes[0])
     if distance < 8:
         raise ValueError("Eyes too close for albedo restoration")
@@ -208,8 +213,21 @@ def restore_albedo_eyes(albedo: Image.Image, original: Image.Image, labels: np.n
         y = dx * down[0] + dy * down[1]
         region = (np.abs(x) < distance * .4) & (np.abs(y) < distance * .3)
         core = np.isin(labels, (4, 5)) & region
+        parsed_pixels = int(core.sum())
+        mask_source = "semantic eye"
+        if parsed_pixels < 3 and eye_contours is not None:
+            hull = cv2.convexHull(np.float32(eye_contours[index]))
+            if cv2.contourArea(hull) < 1:
+                raise ValueError(f"No usable visible eyelid contour near landmark {index}")
+            eyelid = np.zeros(labels.shape, dtype=np.uint8)
+            cv2.fillConvexPoly(eyelid, np.rint(hull[:, 0]).astype(np.int32), 1)
+            core = (eyelid > 0) & region & np.isin(labels, (1, 4, 5))
+            mask_source = "dense visible eyelid"
         if np.count_nonzero(core) < 3:
             raise ValueError(f"No usable parsed eye near landmark {index}")
+        if mask_source == "dense visible eyelid":
+            warnings.warn(f"Eye {index} has no semantic eye mask; restoring visible landmark-bounded eyelids",
+                          RuntimeWarning)
         inside = cv2.dilate(core.astype(np.uint8), kernel) != 0
         outside = cv2.distanceTransform((~inside).astype(np.uint8), cv2.DIST_L2, 5)
         alpha = np.clip(1 - outside / max(1, distance * .035), 0, 1)
@@ -230,7 +248,8 @@ def restore_albedo_eyes(albedo: Image.Image, original: Image.Image, labels: np.n
         result = result * (1 - alpha[..., None]) + restored * alpha[..., None]
         opacity = np.maximum(opacity, alpha)
         details.append({"center": center.tolist(), "linear_rgb_gain": gain.tolist(),
-                        "gain_limited": limited, "parsed_pixels": int(core.sum())})
+                        "gain_limited": limited, "parsed_pixels": parsed_pixels,
+                        "restored_core_pixels": int(core.sum()), "mask_source": mask_source})
     output = np.asarray(albedo.convert("RGB")).copy()
     affected = opacity > 0
     output[affected] = np.asarray(image_from_linear(result))[affected]
@@ -326,7 +345,9 @@ def prepare_albedo(portrait: Path, prepared: Path, output: Path, parser_model: P
     if detail_strength:
         texture, detail_mask, detail_report = restore_albedo_detail(
             albedo, photograph, labels, weight, face, strength=detail_strength)
-    corrected, eye_mask, eye_report = restore_albedo_eyes(texture, original, labels, weight, face["eyes"])
+    corrected, eye_mask, eye_report = restore_albedo_eyes(
+        texture, original, labels, weight, face["eyes"],
+        eye_contours=np.stack((face["points"][33:43], face["points"][87:97])))
     if digest(portrait) != portrait_hash or digest(albedo_path) != albedo_hash:
         raise ValueError("Portrait or albedo changed during eye restoration")
     output.mkdir(parents=True)
