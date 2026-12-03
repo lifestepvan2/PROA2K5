@@ -272,7 +272,8 @@ def deform(part: dict, depth: np.ndarray, donor: np.ndarray,
     return [tuple(map(int, row)) for row in result], report
 
 
-def embed_face(asset: bytes, master: Image.Image) -> tuple[bytes, dict]:
+def embed_face(asset: bytes, master: Image.Image, *,
+               priority_mask: Image.Image | None = None) -> tuple[bytes, dict]:
     _, _, original, system, _ = player_texture_iso.texture_resource(asset, "face")
     video = len(original) - system
     descriptor = relative(original, 20, system)
@@ -283,7 +284,7 @@ def embed_face(asset: bytes, master: Image.Image) -> tuple[bytes, dict]:
         raise ValueError("Face atlas alpha differs from this player package")
     encoded, quality, _ = native_texture.encode(
         original, system, video, descriptor, [descriptor], master,
-        preserve_transparent_rgb=True, refine_palette=True)
+        preserve_transparent_rgb=True, refine_palette=True, priority_mask=priority_mask)
     patched, storage = player_texture_iso.replace_video(
         asset, "face", encoded[system:], repack_archive=True)
     if player_texture_iso.texture_resource(patched, "face")[2] != encoded:
@@ -306,13 +307,15 @@ def changed_bindings(stream: bytes, positions: list[tuple[int, int, int]]) -> di
 
 
 def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path | None,
-        *, embed_texture: bool = False) -> dict:
+        *, embed_texture: bool = False, face_priority: Path | None = None) -> dict:
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     if not 0 <= pid <= 65535:
         raise ValueError("PID must be in 0..65535")
     if embed_texture and face is None:
         raise ValueError("Embedding a texture requires a face atlas")
+    if face_priority is not None and not embed_texture:
+        raise ValueError("Face palette priority requires embedding a face atlas")
     model = reconstruction_landmarks(folder, bfm)
     with iso.open("rb") as stream:
         entries = preview.read_archive(stream, verify_hash=False)
@@ -342,8 +345,12 @@ def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path |
     if embed_texture:
         with Image.open(face) as file:
             master = file.copy()
+        priority_mask = None
+        if face_priority is not None:
+            with Image.open(face_priority) as file:
+                priority_mask = file.copy()
         for side, (asset, patch) in patches.items():
-            patched, texture_reports[side] = embed_face(asset, master)
+            patched, texture_reports[side] = embed_face(asset, master, priority_mask=priority_mask)
             patches[side] = (patched, patch)
     output.mkdir(parents=True)
     asset_reports = {}
@@ -360,6 +367,9 @@ def run(iso: Path, pid: int, folder: Path, bfm: Path, output: Path, face: Path |
     preview.export(iso, pid, "h", output / "preview", asset=home_path,
                    face_override=None if embed_texture else face)
     report = {"pid": pid, "assets": asset_reports, "reconstruction": str(folder.resolve()),
+              "face_palette_priority": ({"path": str(face_priority.resolve()),
+                                         "sha256": hashlib.sha256(face_priority.read_bytes()).hexdigest(),
+                                         "maximum_weight": 8} if face_priority is not None else None),
               "deformation": detail,
               "limitations": ["Offline preview only; not validated or installed in game.",
                               "High head only; low LOD, normals and animation are not updated.",
@@ -377,10 +387,12 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--face", type=Path, help="Fitted face atlas for preview")
     parser.add_argument("--embed-face", action="store_true", help="Also encode the atlas into both experimental packages")
+    parser.add_argument("--face-priority", type=Path,
+                        help="Greyscale native-size mask giving face pixels up to 8x palette priority; requires --embed-face")
     args = parser.parse_args()
     try:
         report = run(args.iso_source, args.pid, args.reconstruction, args.bfm, args.out, args.face,
-                     embed_texture=args.embed_face)
+                     embed_texture=args.embed_face, face_priority=args.face_priority)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'preview' / 'index.html'}")
     except (OSError, ValueError, KeyError, struct.error) as error:

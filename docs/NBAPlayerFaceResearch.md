@@ -672,6 +672,79 @@ over direct albedo as real feature detail was recovered. These diagnostics
 do not establish likeness or artifact-free output. Both options remain
 experimental and disabled by default.
 
+### Face-priority native palettes and twelve-player hybrid review
+
+Smooth master atlases can still become blotchy after native encoding: donor
+hair and other atlas regions compete with the projected face for the same
+palette. Optional `--prioritize-face` on the prototype passes its current
+`atlas_coverage.png` to the native encoder, including after donor retries.
+Combine it with `--prepared-portrait` and `--full-forehead` for the reviewed
+hybrid. A standalone existing reconstruction can use:
+
+```powershell
+python scripts\deform_player_face.py --iso-source "C:\Tools\isos\ESPN NBA 2K5 (Europe).iso" --pid 497 --reconstruction C:\Temp\drescher\reconstruction --bfm C:\Temp\3ddfa-bfm.pkl --face C:\Temp\drescher\texture\fitted_face.png --embed-face --face-priority C:\Temp\drescher\texture\atlas_coverage.png --out C:\Temp\drescher-priority
+```
+
+The priority mask must be nonempty greyscale at native atlas dimensions.
+Palette fitting weights range from 1 outside the mask to 8 at full coverage;
+BOX-resized masks also weight every regenerated mip. Exact-alpha groups,
+transparent RGB and the existing palette budget are preserved. Missing masks,
+wrong dimensions and use without face embedding fail explicitly. All options
+remain off by default; unweighted encoding is unchanged.
+
+This redistributes error rather than providing extra colours. RGB fidelity
+outside the projected face decreases, including donor hair and the separate
+native eye/mouth tiles. Protected tiles remain exact in the **unquantized
+master**, not necessarily in decoded RGB. The report records the mask hash,
+maximum weight and priority-weighted encoding error. Arm/neck resources are
+not recoloured.
+
+After four-player tuning, eight additional fixed-donor cases compared
+calibrated photo transfer, direct lighting albedo and the strength-0.8
+detail/full-forehead hybrid. The twelve final heads then used the production
+all-mip priority encoder. Common strongly covered pixel masks gave:
+
+| Portrait | Photo RGB RMSE | Direct albedo | Hybrid, uniform palette | Hybrid, face priority |
+|---|---:|---:|---:|---:|
+| Drescher | 9.60 | 6.52 | 7.69 | 6.47 |
+| Binapfl | 7.26 | 4.60 | 5.25 | 4.24 |
+| Ceesay | 8.65 | 5.53 | 6.07 | 5.03 |
+| Hildebrandt | 7.13 | 6.00 | 5.88 | 4.30 |
+| Omog | 9.46 | 6.34 | 6.88 | 5.20 |
+| Prospere II | 6.91 | 5.10 | 5.92 | 5.04 |
+| Buehner | 3.57 | 2.42 | 2.36 | 1.69 |
+| Chase Johnson | 5.68 | 3.71 | 3.73 | 2.89 |
+| McClain | 4.81 | 3.65 | 3.64 | 2.90 |
+| Kiehlneker | 5.47 | 3.42 | 3.62 | 2.70 |
+| Anthony | 8.40 | 7.00 | 7.59 | 6.09 |
+| Zipser | 8.48 | 6.31 | 6.92 | 5.72 |
+
+Face priority reduced RGB error approximately 15..28% relative to the same
+hybrid with uniform allocation. Outside-projection RGB RMSE instead rose
+from approximately 0.85..2.44 to 1.68..3.41. Final high-frequency encoding
+residual error was 20..46% lower than photo transfer across all twelve and
+lower than direct albedo in ten of twelve, despite recovered feature detail.
+The former forehead-band gradient fell approximately 54..64% on the four
+development cases relative to direct albedo. These remain encoding and
+boundary diagnostics, not likeness scores or proof that all seams are gone.
+
+Visual review confirms cleaner forehead coverage and better lip/brow/beard
+definition than direct albedo in useful cases. Omog still fails donor
+hairstyle/complexion matching; Kiehlneker retains patchy donor-side regions,
+McClain has small dark mouth/chin marks, and Prospere II's lip colour needs
+review. Strong smiles and unsuitable donor hair remain separate limitations.
+Screened harmonic boundary colour matching reintroduced donor highlights;
+donor-skin flattening/regularization added patches or little benefit. Neither
+alternative was adopted.
+
+All 24 final home/away packages retained exact base face alpha, unchanged
+non-face resources and byte-identical prior reconstructed high-head scenes.
+A fresh command-line preparation and complete original-photo prototype
+reproduced both reviewed Drescher packages byte for byte. All 72 focused
+tests passed. No ISO was modified or installed; low LOD, normals and facial
+animation remain unvalidated. This is an optional preview-quality improvement,
+not achievement of the broader 90%-satisfactory or game-ready target.
+
 ## Created hairstyle graft investigation
 
 An offline geometry-only probe aligned head-5 created hairstyles 5 and 22 to

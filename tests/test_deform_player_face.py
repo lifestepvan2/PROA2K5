@@ -142,6 +142,12 @@ class FaceDeformationTests(unittest.TestCase):
             self.assertFalse((root / "output").exists())
 
     def test_face_embedding_preserves_alpha_and_reads_back(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(ValueError, "priority requires embedding"):
+                deform.run(root / "source.iso", 497, root, root / "bfm",
+                           root / "output", None, face_priority=root / "mask.png")
+            self.assertFalse((root / "output").exists())
         data, system, video = texture(19, 256, 256)
         original = deform.native_texture.display(
             deform.texture_images(data, system, video, 48, [48])[0][0])
@@ -159,9 +165,11 @@ class FaceDeformationTests(unittest.TestCase):
 
         with patch.object(deform.player_texture_iso, "texture_resource", side_effect=resource), \
              patch.object(deform.player_texture_iso, "replace_video", side_effect=replace):
-            patched, report = deform.embed_face(b"before", master)
+            patched, report = deform.embed_face(b"before", master,
+                                                priority_mask=Image.new("L", master.size, 255))
             self.assertEqual(patched, b"after")
             self.assertEqual(report["quality"]["alpha_max_error_ps2"], 0)
+            self.assertEqual(report["quality"]["priority_maximum_weight"], 8)
             master.putalpha(Image.new("L", master.size, 0))
             with self.assertRaisesRegex(ValueError, "alpha differs"):
                 deform.embed_face(b"before", master)

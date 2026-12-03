@@ -29,10 +29,11 @@ class PrototypeFaceTests(unittest.TestCase):
                  patch.object(prototype.deform_player_face, "run", return_value=native) as deform:
                 report = prototype.run(root / "iso", root / "portrait", output,
                                        root / "onnx", root / "bfm", root / "tri", root / "params",
-                                       selected_pid=7)
+                                       selected_pid=7, prioritize_face=True)
             self.assertEqual(report["selected_pid"], 7)
             self.assertTrue((output / "report.json").is_file())
-            self.assertEqual(deform.call_args.kwargs, {"embed_texture": True})
+            self.assertEqual(deform.call_args.kwargs, {
+                "embed_texture": True, "face_priority": output / "texture" / "atlas_coverage.png"})
             self.assertEqual(deform.call_args.args[5], output / "texture" / "fitted_face.png")
 
     def test_refuses_portrait_changed_between_stages(self):
@@ -102,16 +103,19 @@ class PrototypeFaceTests(unittest.TestCase):
                  patch.object(prototype.fit_player_face, "run", side_effect=[first, second]) as fit, \
                  patch.object(prototype.deform_player_face, "run", side_effect=[
                      prototype.deform_player_face.UnsafeDeformationError("unsafe"),
-                     {"assets": {}, "deformation": {}, "limitations": []}]):
+                     {"assets": {}, "deformation": {}, "limitations": []}]) as deform:
                 report = prototype.run(root / "iso", portrait, root / "output", root / "onnx",
                                        root / "bfm", root / "tri", root / "params",
                                        parser_model=root / "parser", prepared_portrait=root / "prepared",
-                                       full_forehead=True)
+                                       full_forehead=True, prioritize_face=True)
             self.assertEqual(reconstruct.call_args.args[0].read_bytes(), b"original")
             self.assertEqual([call.kwargs["prepared_portrait"] for call in fit.call_args_list],
                              [root / "prepared", root / "prepared"])
             self.assertEqual([call.kwargs["atlas_mode"] for call in fit.call_args_list], ["hybrid", "hybrid"])
             self.assertTrue(all(call.kwargs["full_forehead"] for call in fit.call_args_list))
+            self.assertEqual([call.kwargs["face_priority"] for call in deform.call_args_list],
+                             [root / "output" / "texture" / "atlas_coverage.png",
+                              root / "output" / "texture-attempt-2" / "atlas_coverage.png"])
             self.assertEqual(report["lighting_preparation"], second["lighting_preparation"])
 
     def test_parser_defaults_to_features_and_photo_can_be_requested(self):

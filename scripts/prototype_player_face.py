@@ -15,7 +15,8 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
         tri: Path, params: Path, *, candidates: int = 12,
         selected_pid: int | None = None, parser_model: Path | None = None,
         reference_pid: int | None = None, atlas_mode: str | None = None,
-        prepared_portrait: Path | None = None, full_forehead: bool = False) -> dict:
+        prepared_portrait: Path | None = None, full_forehead: bool = False,
+        prioritize_face: bool = False) -> dict:
     if atlas_mode is None:
         atlas_mode = "hybrid" if prepared_portrait is not None else ("features" if parser_model is not None else "photo")
     if atlas_mode not in ("photo", "features", "hybrid"):
@@ -61,7 +62,8 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
         try:
             native = deform_player_face.run(iso, pid, output / "reconstruction",
                                             bfm, output / "native", texture_dir / "fitted_face.png",
-                                            embed_texture=True)
+                                            embed_texture=True,
+                                            face_priority=texture_dir / "atlas_coverage.png" if prioritize_face else None)
             break
         except deform_player_face.UnsafeDeformationError as error:
             if selected_pid is not None:
@@ -76,6 +78,7 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
               "complexion_reference": fitted.get("complexion_reference"),
               "atlas_mode": atlas_mode,
               "forehead_projection": fitted.get("forehead_projection"),
+              "face_palette_priority": native.get("face_palette_priority"),
               "lighting_preparation": fitted.get("lighting_preparation"),
               "hybrid_colour_match": fitted.get("hybrid_colour_match"),
               "portrait_parser_sha256": fitted.get("portrait_parser_sha256"),
@@ -101,13 +104,15 @@ def main() -> None:
     parser.add_argument("--prepared-portrait", type=Path, help="Verified portrait_lighting output folder")
     parser.add_argument("--full-forehead", action="store_true",
                         help="Extend projection to parsed skin/hair boundaries; requires --parser-model")
+    parser.add_argument("--prioritize-face", action="store_true",
+                        help="Give projected face pixels up to 8x palette priority, without changing alpha or palette size")
     args = parser.parse_args()
     try:
         report = run(args.iso_source, args.portrait, args.out, args.onnx, args.bfm,
                      args.tri, args.params, candidates=args.candidates, selected_pid=args.select_pid,
                      parser_model=args.parser_model, reference_pid=args.reference_pid,
                      atlas_mode=args.atlas_mode, prepared_portrait=args.prepared_portrait,
-                     full_forehead=args.full_forehead)
+                     full_forehead=args.full_forehead, prioritize_face=args.prioritize_face)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'native' / 'preview' / 'index.html'}")
     except (OSError, ValueError, KeyError, struct.error) as error:

@@ -34,6 +34,40 @@ def shared_fixture():
 
 
 class NativeTextureTests(unittest.TestCase):
+    def test_priority_improves_region_encoding_without_changing_alpha_or_budget(self):
+        data, system, video = texture(19, 32, 32, 2)
+        y, x = np.indices((32, 32))
+        pixels = np.stack((x * 8, y * 8, (x + y) * 4, np.where(x < 16, 0, 200)), axis=2).astype(np.uint8)
+        mask = np.zeros((32, 32), dtype=np.uint8)
+        mask[8:24, 8:24] = 255
+        options = {"palette_colors": 16, "preserve_transparent_rgb": True, "refine_palette": True}
+        _, _, baseline = native.encode(data, system, video, 48, [48], Image.fromarray(pixels), **options)
+        encoded, report, priority = native.encode(
+            data, system, video, 48, [48], Image.fromarray(pixels), priority_mask=Image.fromarray(mask), **options)
+        selected = mask > 0
+        before = np.asarray(baseline)[..., :3].astype(float) - pixels[..., :3]
+        after = np.asarray(priority)[..., :3].astype(float) - pixels[..., :3]
+        self.assertLess(np.mean(after[selected] ** 2), np.mean(before[selected] ** 2) * .8)
+        np.testing.assert_array_equal(np.asarray(priority)[..., 3], np.asarray(baseline)[..., 3])
+        self.assertEqual(report["palette_colors"], 16)
+        self.assertEqual(report["alpha_max_error_ps2"], 0)
+        self.assertEqual(encoded[:system], data[:system])
+        self.assertEqual(report["priority_maximum_weight"], 8)
+        for invalid in (Image.new("L", (16, 16), 255), Image.new("RGB", (32, 32), "white"),
+                        Image.new("L", (32, 32), 0)):
+            with self.assertRaisesRegex(ValueError, "priority mask"):
+                native.encode(data, system, video, 48, [48], Image.fromarray(pixels),
+                              priority_mask=invalid, **options)
+        vectors = pixels.reshape(-1, 4)
+        original = native.quantize_vectors(vectors, 16, exact_alpha=True, refine=True)
+        uniform = native.quantize_vectors(vectors, 16, exact_alpha=True, refine=True,
+                                          weights=np.ones(len(vectors)))
+        for a, b in zip(original, uniform):
+            np.testing.assert_array_equal(a, b)
+        for invalid in (np.ones(3), np.zeros(len(vectors)), np.full(len(vectors), np.nan)):
+            with self.assertRaisesRegex(ValueError, "Palette weights"):
+                native.quantize_vectors(vectors, 16, exact_alpha=True, weights=invalid)
+
     def test_true_color_mips_preserve_system_and_regenerate_native_alpha(self):
         data, system, video = texture(0, 8, 8, 3)
         target, report, preview = native.encode(

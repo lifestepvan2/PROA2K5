@@ -18,8 +18,14 @@ def display(image: dict) -> Image.Image:
 
 
 def quantize_vectors(vectors: np.ndarray, colors: int, *, exact_alpha: bool = False,
-                     refine: bool = False) -> tuple[np.ndarray, np.ndarray]:
+                     refine: bool = False, weights: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     values, inverse, counts = np.unique(vectors, axis=0, return_inverse=True, return_counts=True)
+    if weights is not None:
+        weights = np.asarray(weights, dtype=float)
+        if (weights.shape != (len(vectors),) or not np.isfinite(weights).all()
+                or np.any(weights < 1) or np.any(weights > 8)):
+            raise ValueError("Palette weights must be finite 1..8 values matching the pixel vectors")
+        counts = np.bincount(inverse, weights=weights)
     values = values.astype(np.float64)
 
     def partition(indices):
@@ -77,13 +83,21 @@ def resize_rgba(image: Image.Image, size: tuple[int, int], preserve_rgb: bool) -
 
 def encode(data: bytes, system: int, video: int, descriptor: int, offsets: list[int],
            master: Image.Image, *, palette_colors: int = 256,
-           preserve_transparent_rgb: bool = False, refine_palette: bool = False) -> tuple[bytes, dict, Image.Image]:
+           preserve_transparent_rgb: bool = False, refine_palette: bool = False,
+           priority_mask: Image.Image | None = None) -> tuple[bytes, dict, Image.Image]:
     if refine_palette and not preserve_transparent_rgb:
         raise ValueError("Palette refinement requires preserving transparent RGB and exact alpha")
     images, layout, start, end = texture_images(data, system, video, descriptor, offsets)
     if layout == "linear-shared-indices":
         raise ValueError("Shared-index texture sets must be encoded together with encode_shared")
     original = display(images[0])
+    if priority_mask is not None:
+        if not preserve_transparent_rgb:
+            raise ValueError("Palette priority requires preserving transparent RGB and exact alpha")
+        if ((struct.unpack_from("<Q", data, descriptor)[0] >> 20) & 63) not in (19, 20):
+            raise ValueError("Palette priority requires an indexed native texture")
+        if priority_mask.mode != "L" or priority_mask.size != original.size or not priority_mask.getbbox():
+            raise ValueError("Palette priority mask must be nonempty greyscale at native texture dimensions")
     master = master.copy()
     has_alpha = "A" in master.getbands() or "transparency" in master.info
     master = resize_rgba(master.convert("RGBA"), original.size, preserve_transparent_rgb)
@@ -99,12 +113,16 @@ def encode(data: bytes, system: int, video: int, descriptor: int, offsets: list[
         raise ValueError("Choose an explicit palette size: 16, 32, 64, 128 or 256")
     colors = min(256 if psm == 19 else 16, palette_colors)
     desired = []
+    priority_weights = []
     for image in images:
         rgba = np.array(resize_rgba(master, (image["width"], image["height"]), preserve_transparent_rgb))
         rgba[..., 3] = np.rint(rgba[..., 3].astype(np.float32) * 128 / 255).astype(np.uint8)
         if not preserve_transparent_rgb:
             rgba[rgba[..., 3] == 0, :3] = 0
         desired.append(rgba.reshape(-1, 4))
+        if priority_mask is not None:
+            mask = priority_mask.resize((image["width"], image["height"]), Image.Resampling.BOX)
+            priority_weights.append(1 + 7 * np.asarray(mask, dtype=float).ravel() / 255)
     if psm == 0:
         target = bytearray(data)
         if layout == "gs32-upload-64":
@@ -122,7 +140,9 @@ def encode(data: bytes, system: int, video: int, descriptor: int, offsets: list[
                         "rgb_rmse_visible": 0.0, "alpha_max_error_ps2": 0}, display(verified[0])
     pixels = np.concatenate(desired)
     if preserve_transparent_rgb:
-        palette, indices = quantize_vectors(pixels, colors, exact_alpha=True, refine=refine_palette)
+        palette, indices = quantize_vectors(
+            pixels, colors, exact_alpha=True, refine=refine_palette,
+            weights=np.concatenate(priority_weights) if priority_weights else None)
     else:
         width = images[0]["width"]
         sheet = np.zeros((math.ceil(len(pixels) / width) * width, 4), dtype=np.uint8)
@@ -208,6 +228,11 @@ def encode(data: bytes, system: int, video: int, descriptor: int, offsets: list[
         report["rgb_rmse_all"] = float(np.sqrt(np.mean(difference[:, :3].astype(np.float64) ** 2)))
         if refine_palette:
             report["palette_refined"] = True
+    if priority_weights:
+        priority = np.concatenate(priority_weights) - 1
+        report["priority_maximum_weight"] = 8
+        report["rgb_rmse_priority"] = float(np.sqrt(
+            np.sum(difference[:, :3].astype(float) ** 2 * priority[:, None]) / (3 * priority.sum())))
     return target, report, display(verified[0])
 
 
