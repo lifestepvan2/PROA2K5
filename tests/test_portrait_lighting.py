@@ -15,6 +15,77 @@ import portrait_lighting as lighting
 
 
 class PortraitLightingTests(unittest.TestCase):
+    def test_direct_albedo_restores_only_eyes_with_local_colour_matching(self):
+        labels = np.ones((96, 96), dtype=np.uint8)
+        labels[32:39, 25:36] = 4
+        labels[32:39, 60:71] = 5
+        original = np.full((96, 96, 3), (200, 160, 130), dtype=np.uint8)
+        original[labels > 1] = (190, 185, 180)
+        original[34:37, 29:32] = 25
+        original[34:37, 64:67] = 25
+        original[5:20, 15:80] = 45
+        albedo = np.full((96, 96, 3), (160, 120, 100), dtype=np.uint8)
+        albedo[labels > 1] = 0
+        eyes = np.array([[30., 35.], [65., 35.]])
+        output, mask, report = lighting.restore_albedo_eyes(
+            Image.fromarray(albedo), Image.fromarray(original), labels, np.ones((96, 96)), eyes)
+        output = np.asarray(output)
+        np.testing.assert_array_equal(output[mask == 0], albedo[mask == 0])
+        np.testing.assert_array_equal(output[10, 40], [160, 120, 100])
+        self.assertEqual(mask[35, 30], 1)
+        self.assertGreater(output[33, 27].mean(), output[35, 30].mean() * 3)
+        self.assertTrue(np.all(output[35, 30] > 0))
+        self.assertTrue(all(not eye["gain_limited"] for eye in report["eyes"]))
+        with self.assertRaisesRegex(ValueError, "No usable parsed eye"):
+            lighting.restore_albedo_eyes(Image.fromarray(albedo), Image.fromarray(original),
+                                         np.ones((96, 96)), np.ones((96, 96)), eyes)
+        with self.assertRaisesRegex(ValueError, "Too little reliable skin"):
+            lighting.restore_albedo_eyes(Image.fromarray(albedo), Image.fromarray(original),
+                                         labels, np.zeros((96, 96)), eyes)
+        brighter = np.full_like(albedo, 200)
+        dim = np.full_like(original, 120)
+        dim[labels > 1] = 220
+        highlighted, _, _ = lighting.restore_albedo_eyes(
+            Image.fromarray(brighter), Image.fromarray(dim), labels, np.ones((96, 96)), eyes)
+        self.assertLess(np.asarray(highlighted)[35, 30].max(), 250)
+
+    def test_prepares_both_albedo_spaces_as_provenance_bound_texture_inputs(self):
+        import fit_player_face
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            photo = root / "portrait.png"
+            original = Image.new("RGB", (96, 96), (200, 160, 130))
+            original.save(photo)
+            prepared = root / "prepared"
+            prepared.mkdir()
+            original.save(prepared / "corrected.png")
+            Image.new("RGB", original.size, (160, 120, 100)).save(prepared / "appearance_albedo.png")
+            lighting.save_map(prepared / "albedo.png", np.full((96, 96, 3), .25))
+            lighting.save_map(prepared / "skin_weight.png", np.ones((96, 96)))
+            report = {"schema": 1, "portrait_sha256": lighting.digest(photo), "size": list(original.size),
+                      "corrected_sha256": lighting.digest(prepared / "corrected.png")}
+            (prepared / "report.json").write_text(json.dumps(report), encoding="utf-8")
+            (root / "parser").write_bytes(b"parser")
+            labels = np.ones((96, 96), dtype=np.uint8)
+            labels[32:39, 25:36] = 4
+            labels[32:39, 60:71] = 5
+            face = {"eyes": np.array([[30., 35.], [65., 35.]])}
+            with patch.object(fit_player_face, "detect", return_value=face) as detect, \
+                 patch.object(lighting.face_parsing, "portrait_labels_and_mask",
+                              return_value=(labels, np.ones((96, 96)))):
+                for model, expected in (("lighting", [137, 137, 137]), ("appearance", [160, 120, 100])):
+                    target = root / model
+                    result = lighting.prepare_albedo(photo, prepared, target, root / "parser", model=model)
+                    image, _, provenance = lighting.load_prepared(target, photo)
+                    np.testing.assert_allclose(np.asarray(image)[10, 40], expected, atol=1)
+                    self.assertEqual(provenance["texture_source"], model + "-albedo")
+                    self.assertFalse(provenance["manually_edited"])
+                    self.assertEqual(result["portrait_sha256"], report["portrait_sha256"])
+                    self.assertTrue((target / "eye_restore_mask.png").exists())
+            np.testing.assert_array_equal(np.asarray(detect.call_args.args[0]), np.asarray(original))
+            self.assertEqual(lighting.digest(photo), report["portrait_sha256"])
+
     def test_flat_lighting_and_excluded_pixels_are_unchanged(self):
         rgb = np.random.default_rng(42).integers(0, 256, (32, 32, 3), dtype=np.uint8)
         image = Image.fromarray(rgb)

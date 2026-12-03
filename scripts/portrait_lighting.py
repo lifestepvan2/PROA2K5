@@ -181,6 +181,109 @@ def match_skin(image: Image.Image, skin_weight: np.ndarray,
                                          "gamut_compressed_fraction": float(np.mean(corrected.max(axis=2) > 1))}
 
 
+def restore_albedo_eyes(albedo: Image.Image, original: Image.Image, labels: np.ndarray,
+                        skin_weight: np.ndarray, eyes: np.ndarray) -> tuple[Image.Image, np.ndarray, dict]:
+    if albedo.size != original.size or labels.shape != (original.height, original.width):
+        raise ValueError("Albedo, portrait and eye labels must have matching dimensions")
+    weight = validate_map(skin_weight, labels.shape, "skin_weight")
+    eyes = np.asarray(eyes, dtype=float)
+    if eyes.shape != (2, 2) or not np.isfinite(eyes).all():
+        raise ValueError("Invalid eye landmarks")
+    distance = np.linalg.norm(eyes[1] - eyes[0])
+    if distance < 8:
+        raise ValueError("Eyes too close for albedo restoration")
+    right = (eyes[1] - eyes[0]) / distance
+    down = np.array([-right[1], right[0]])
+    yy, xx = np.indices(labels.shape)
+    source = linear(np.asarray(original.convert("RGB"), dtype=float) / 255)
+    base = linear(np.asarray(albedo.convert("RGB"), dtype=float) / 255)
+    result = base.copy()
+    opacity = np.zeros(labels.shape, dtype=np.float32)
+    details = []
+    radius = max(1, round(distance * .025))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+    for index, center in enumerate(eyes):
+        dx, dy = xx - center[0], yy - center[1]
+        x = dx * right[0] + dy * right[1]
+        y = dx * down[0] + dy * down[1]
+        region = (np.abs(x) < distance * .4) & (np.abs(y) < distance * .3)
+        core = np.isin(labels, (4, 5)) & region
+        if np.count_nonzero(core) < 3:
+            raise ValueError(f"No usable parsed eye near landmark {index}")
+        inside = cv2.dilate(core.astype(np.uint8), kernel) != 0
+        outside = cv2.distanceTransform((~inside).astype(np.uint8), cv2.DIST_L2, 5)
+        alpha = np.clip(1 - outside / max(1, distance * .035), 0, 1)
+        alpha = alpha * alpha * (3 - 2 * alpha)
+        ring = region & (labels == 1) & (weight > .5) & (alpha == 0)
+        if np.count_nonzero(ring) < 20:
+            raise ValueError(f"Too little reliable skin around eye {index}")
+        source_skin = np.median(source[ring], axis=0)
+        target_skin = np.median(base[ring], axis=0)
+        if np.any(source_skin < .002) or np.any(target_skin < .002):
+            raise ValueError(f"Skin around eye {index} is too dark for restoration")
+        raw_gain = target_skin / source_skin
+        gain = np.clip(raw_gain, .25, 4)
+        limited = bool(np.any(raw_gain != gain))
+        if limited:
+            warnings.warn(f"Eye {index} colour matching reached its gain limit; inspect corrected.png", RuntimeWarning)
+        restored = source * gain / (1 + np.maximum(gain - 1, 0) * source)
+        result = result * (1 - alpha[..., None]) + restored * alpha[..., None]
+        opacity = np.maximum(opacity, alpha)
+        details.append({"center": center.tolist(), "linear_rgb_gain": gain.tolist(),
+                        "gain_limited": limited, "parsed_pixels": int(core.sum())})
+    output = np.asarray(albedo.convert("RGB")).copy()
+    affected = opacity > 0
+    output[affected] = np.asarray(image_from_linear(result))[affected]
+    return Image.fromarray(output), opacity, {"source": "original portrait eyes; local positive gains with highlight rolloff",
+                                             "eyes": details}
+
+
+def prepare_albedo(portrait: Path, prepared: Path, output: Path, parser_model: Path, *,
+                   model: str = "lighting") -> dict:
+    """Make an experimental prepared portrait from cached albedo and original eyes."""
+    if model not in ("lighting", "appearance"):
+        raise ValueError("Albedo model must be lighting or appearance")
+    if output.exists():
+        raise ValueError(f"Output already exists: {output}")
+    portrait_hash = digest(portrait)
+    _, weight, preparation = load_prepared(prepared, portrait)
+    original = portrait_image(portrait)
+    albedo_path = prepared / ("albedo.png" if model == "lighting" else "appearance_albedo.png")
+    albedo_hash = digest(albedo_path)
+    if model == "lighting":
+        albedo = image_from_linear(read_map(albedo_path, (original.height, original.width, 3)))
+    else:
+        albedo = portrait_image(albedo_path)
+    import fit_player_face
+
+    face = fit_player_face.detect(original)
+    labels, _ = face_parsing.portrait_labels_and_mask(original, face, parser_model)
+    corrected, eye_mask, eye_report = restore_albedo_eyes(albedo, original, labels, weight, face["eyes"])
+    if digest(portrait) != portrait_hash or digest(albedo_path) != albedo_hash:
+        raise ValueError("Portrait or albedo changed during eye restoration")
+    output.mkdir(parents=True)
+    original.save(output / "original.png")
+    albedo.save(output / "source_albedo.png")
+    corrected.save(output / "corrected.png")
+    Image.fromarray(np.uint8(np.rint(eye_mask * 255))).save(output / "eye_restore_mask.png")
+    save_map(output / "skin_weight.png", weight)
+    report = {"schema": 1, "portrait_sha256": portrait_hash, "size": list(original.size),
+              "texture_source": model + "-albedo",
+              "corrected_sha256": digest(output / "corrected.png"),
+              "provenance": {"preparation": preparation, "albedo_input_sha256": albedo_hash,
+                             "albedo_input_space": "linear" if model == "lighting" else "srgb",
+                             "parser_sha256": digest(parser_model)},
+              "map_sha256": {"skin_weight": digest(output / "skin_weight.png"),
+                             "eye_restore_mask": digest(output / "eye_restore_mask.png")},
+              "correction": {"method": "direct albedo with restored original eyes", **eye_report},
+              "limitations": ["Generated albedo can change identity, features and expression.",
+                              "Eye patches retain source gaze and some source lighting; hidden anatomy is not reconstructed.",
+                              "Original portraits must still drive mesh reconstruction.",
+                              "Native palette grain and donor seams are not guaranteed to improve."]}
+    (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
 def infer(image: Image.Image, model: Path, kind: str, *, device: str,
           steps: int, resolution: int, seed: int) -> tuple[np.ndarray, dict]:
     import torch
@@ -242,6 +345,7 @@ def load_prepared(folder: Path, portrait: Path) -> tuple[Image.Image, np.ndarray
         warnings.warn("Using manually edited corrected.png from the lighting preparation", RuntimeWarning)
     return image, weight, {"folder": str(folder.resolve()), "report_sha256": digest(folder / "report.json"),
                             "corrected_sha256": fingerprint, "manually_edited": edited,
+                            "texture_source": report.get("texture_source", "corrected-photo"),
                             "skin_weight_sha256": digest(folder / "skin_weight.png")}
 
 
@@ -321,12 +425,21 @@ def main() -> None:
     parser.add_argument("--resolution", type=int, default=768)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-gain", type=float, default=4)
+    parser.add_argument("--albedo", choices=("lighting", "appearance"),
+                        help="Experiment: use cached --maps albedo plus original eyes; requires --parser-model")
     args = parser.parse_args()
     try:
-        report = run(args.portrait, args.out, lighting_model=args.lighting_model,
-                     appearance_model=args.appearance_model, parser_model=args.parser_model,
-                     maps=args.maps, device=args.device, steps=args.steps,
-                     resolution=args.resolution, seed=args.seed, max_gain=args.max_gain)
+        if args.albedo:
+            if args.maps is None or args.parser_model is None:
+                raise ValueError("--albedo requires --maps and --parser-model")
+            if args.lighting_model is not None or args.appearance_model is not None:
+                raise ValueError("--albedo uses cached maps, not inference model arguments")
+            report = prepare_albedo(args.portrait, args.maps, args.out, args.parser_model, model=args.albedo)
+        else:
+            report = run(args.portrait, args.out, lighting_model=args.lighting_model,
+                         appearance_model=args.appearance_model, parser_model=args.parser_model,
+                         maps=args.maps, device=args.device, steps=args.steps,
+                         resolution=args.resolution, seed=args.seed, max_gain=args.max_gain)
         print(json.dumps(report, indent=2))
     except (OSError, ValueError, ImportError, RuntimeError) as error:
         parser.exit(1, f"ERROR: {error}\n")
