@@ -562,6 +562,64 @@ claimed.
 This validates an optional editable preprocessing foundation, **not** the
 90%-satisfactory quality target, production integration or facial animation.
 
+### Direct albedo with restored eyes (optional experiment)
+
+Cached Marigold albedo can replace corrected photograph pixels for atlas
+projection. This intentionally trades fine photographic detail for smoother
+native palette encoding; the default remains the corrected-photo preparation.
+No new inference is needed:
+
+```powershell
+python scripts\portrait_lighting.py --portrait assets\PS_out\2003169.png --maps C:\Temp\drescher-lighting --parser-model C:\Temp\face-parsing-resnet18.onnx --albedo lighting --out C:\Temp\drescher-albedo
+```
+
+Use `--albedo appearance` to compare the other model. `--maps` must point to a
+full lighting preparation containing cached maps, not another reduced albedo
+experiment folder. The lighting variant reads the 16-bit **linear** `albedo.png`;
+appearance reads the cached **sRGB** `appearance_albedo.png`, without applying
+another gamma encoding. Each run requires a new output folder.
+
+The original portrait supplies eye landmarks and semantic eye masks. Small,
+feathered eye patches are restored from that photograph, locally colour-matched
+to albedo skin with positive linear-light gains and highlight rolloff. This
+restores visible eye detail, **not** hidden anatomy or new gaze; source lighting
+can remain inside the patches. Missing eye masks or reliable surrounding skin
+fail explicitly rather than silently accepting empty eyes.
+
+Outputs include `source_albedo.png`, editable `corrected.png`,
+`eye_restore_mask.png`, `skin_weight.png` and hashed provenance in `report.json`.
+Pass this new folder to the existing fitter/prototype `--prepared-portrait`
+option. Original photographs still drive landmarks, identity embeddings, hair
+comparison and mesh reconstruction. Donor colour matching and protected
+eye/teeth/mouth atlas tiles remain unchanged; arm/neck textures are not tinted.
+
+Both variants were fitted to the same four fixed donors and original
+reconstructions as the corrected-photo probe. Native encoding RGB RMSE
+(out of 255) on the intersection of strongly covered pixels for all three
+variants was:
+
+| Portrait | Corrected photo | Lighting albedo | Appearance albedo |
+|---|---:|---:|---:|
+| Drescher | 9.58 | 6.51 | 6.46 |
+| Binapfl | 7.26 | 4.60 | 3.95 |
+| Ceesay | 8.65 | 5.53 | 5.81 |
+| Hildebrandt | 7.13 | 6.00 | 4.74 |
+
+High-frequency encoding residual RMSE was 15..46% lower across the eight
+albedo heads. This measures the decoded-minus-master RGB error after removing
+its Gaussian-blurred component (sigma 1), on the same common masks; it is
+not a likeness score or a universal perceptual grain metric. All sixteen
+new home/away packages retained exact face alpha, original arm/neck resources
+and byte-identical reconstructed high-head scene data. The CLI reproduced the
+verified lighting-albedo image exactly, and all 55 focused tests passed.
+
+Decoded previews are smoother and have less baked-in shadow, but nose, lips
+and facial hair can become washed out. Neither model is universally best.
+Donor forehead seams, hairstyle mismatch, smiles and animation remain
+unresolved; these results do not establish in-game readiness or the broader
+90%-satisfactory target. Existing unprepared face-pipeline defaults and ISO
+build behaviour are unchanged.
+
 ## Created hairstyle graft investigation
 
 An offline geometry-only probe aligned head-5 created hairstyles 5 and 22 to
