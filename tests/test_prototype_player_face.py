@@ -86,6 +86,32 @@ class PrototypeFaceTests(unittest.TestCase):
                               atlas_mode="features")
             self.assertFalse((root / "output").exists())
 
+    def test_prepared_portrait_selects_hybrid_and_survives_donor_retry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            portrait = root / "portrait"
+            portrait.write_bytes(b"original")
+            digest = hashlib.sha256(b"original").hexdigest()
+            first = {"portrait_sha256": digest, "selected_pid": 7, "selection": "ranked",
+                     "candidates": [{"pid": 7}, {"pid": 8}]}
+            second = {"portrait_sha256": digest, "selected_pid": 8, "selection": "explicit",
+                      "lighting_preparation": {"corrected_sha256": "prepared"}}
+            with patch.object(prototype.portrait_lighting, "load_prepared"), \
+                 patch.object(prototype.reconstruct_player_face, "run",
+                              return_value={"portrait_sha256": digest}) as reconstruct, \
+                 patch.object(prototype.fit_player_face, "run", side_effect=[first, second]) as fit, \
+                 patch.object(prototype.deform_player_face, "run", side_effect=[
+                     prototype.deform_player_face.UnsafeDeformationError("unsafe"),
+                     {"assets": {}, "deformation": {}, "limitations": []}]):
+                report = prototype.run(root / "iso", portrait, root / "output", root / "onnx",
+                                       root / "bfm", root / "tri", root / "params",
+                                       parser_model=root / "parser", prepared_portrait=root / "prepared")
+            self.assertEqual(reconstruct.call_args.args[0].read_bytes(), b"original")
+            self.assertEqual([call.kwargs["prepared_portrait"] for call in fit.call_args_list],
+                             [root / "prepared", root / "prepared"])
+            self.assertEqual([call.kwargs["atlas_mode"] for call in fit.call_args_list], ["hybrid", "hybrid"])
+            self.assertEqual(report["lighting_preparation"], second["lighting_preparation"])
+
     def test_parser_defaults_to_features_and_photo_can_be_requested(self):
         for requested, expected in ((None, "features"), ("photo", "photo")):
             with self.subTest(requested=requested), tempfile.TemporaryDirectory() as folder:

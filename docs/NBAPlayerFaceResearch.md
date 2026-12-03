@@ -374,7 +374,7 @@ especially with unusual lighting or occlusions, and this does not remove
 hair or headbands from donor geometry. Without a parser, the previous
 photo-based behaviour remains the default.
 
-Supplying the parser now defaults to the feature-only atlas experiment; use
+Without prepared lighting, supplying the parser defaults to the feature-only atlas experiment; use
 `--atlas-mode photo` to retain the earlier parser-masked photo transfer.
 Feature-only mode replaces parsed portrait skin with a flat colour sampled
 from the selected donor's pristine home neck and transfers parsed eyebrows,
@@ -418,6 +418,149 @@ validated against the game, and no generated atlas is automatically installed
 into the workspace or ISO. A production path needs explicit human approval,
 both player package sides, PID ownership, skin-automation precedence and
 fresh-load/LOD checks.
+
+## Optional Marigold lighting preparation
+
+[`portrait_lighting.py`](../scripts/portrait_lighting.py) adds a separate,
+local-only preprocessing step. It combines Marigold IID lighting with IID
+appearance/material estimates, but **does not paste generated albedo over the
+face**. Bounded positive gains remove local shading from the original pixels
+in linear light. This keeps original eyes, lips, pores and facial hair rather
+than trusting a generative model to redraw them.
+
+The semantic parser limits correction to the face, with weaker correction
+on eyes, brows and lips to protect highlights and expression. Upper-face
+landmarks and material similarity select reliable skin for calibration and
+later colour matching; the material prediction is **not a semantic beard mask**.
+
+Simple shading division over-brightened Drescher's eyes and temple in the
+first real test. Instead, the preprocessor fits nonnegative per-channel scales
+to `original_linear ~= diffuse_scale * albedo * shading + residual_scale * residual`
+on material-consistent skin. It then forms effective illumination
+`diffuse_scale * shading + residual_scale * residual / albedo`, smooths its log,
+and applies bounded multiplicative correction to the original pixels.
+The up-to-scale residual is therefore **calibrated from the portrait**, never
+blindly subtracted; no generated face pixels replace the original.
+Fit error and gain saturation are reported, with warnings for poor fits.
+This empirical image-formation fit is not a guarantee of correct decomposition
+or of recovering clipped shadows/highlights. It cannot establish absolute
+complexion.
+
+The optional inference dependencies are separate from the normal face workflow.
+For example, from a Python environment that already runs the existing face
+tools, create an isolated environment:
+
+```powershell
+python -m venv --system-site-packages C:\Temp\marigold-env
+C:\Temp\marigold-env\Scripts\python.exe -m pip install "diffusers==0.35.2" "transformers==4.57.3" "accelerate>=1,<2" "huggingface_hub>=0.34,<1" "safetensors>=0.4" "numpy<2.3"
+C:\Temp\marigold-env\Scripts\hf.exe download prs-eth/marigold-iid-lighting-v1-1 --revision 08c3930bb641abf786ba44ce92547507ebefbc16 --include "*.json" "*.txt" "*.fp16.safetensors" --local-dir C:\Temp\marigold-lighting
+C:\Temp\marigold-env\Scripts\hf.exe download prs-eth/marigold-iid-appearance-v1-1 --revision e7280a0a0fc5a0df0b36050882b3d8b77da22fd9 --include "*.json" "*.txt" "*.fp16.safetensors" --local-dir C:\Temp\marigold-appearance
+```
+
+These are explicit public weight downloads, not portrait uploads. Inference
+uses only local safetensors and checks target ordering, prediction spaces and
+material channels. Reports record the model files' hashes, seed, steps and
+resolution. CPU uses float32, loading the fp16 checkpoint weights; CUDA is an
+explicit alternative, not a requirement. AMD acceleration is not implemented.
+The models use **CreativeML Open RAIL++-M**, not the diffusers code license;
+review the [lighting model](https://huggingface.co/prs-eth/marigold-iid-lighting-v1-1),
+[appearance model](https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1)
+and the parser's separate restrictions before use/distribution.
+
+```powershell
+C:\Temp\marigold-env\Scripts\python.exe scripts\portrait_lighting.py --portrait assets\PS_out\2003169.png --lighting-model C:\Temp\marigold-lighting --appearance-model C:\Temp\marigold-appearance --parser-model C:\Temp\face-parsing-resnet18.onnx --device cpu --out C:\Temp\drescher-lighting
+```
+
+The default is four steps, resolution 768 and seed zero. Original portraits
+are never overwritten. Preparation exports:
+
+- `original.png`, `corrected.png`: composited original and corrected pixels.
+- `shading.png`: editable RGB **linear-data** shading, not display-gamma RGB.
+- `albedo.png`, `residual.png`: editable linear-data RGB maps from the lighting
+  model, used with shading in the nonnegative calibration. These are not
+  replacement face textures.
+- `skin_weight.png`: editable final material-guided skin confidence; values
+  above 0.5 define reliable skin, excluding facial hair/features where possible.
+- `correction_weight.png`: editable soft correction strength; zero keeps
+  original pixels, one applies full bounded correction.
+- `roughness.png`, `metallicity.png`: raw material diagnostics used to generate
+  the initial skin confidence. Editing these alone does not regenerate
+  `skin_weight.png`; edit that final mask directly.
+- `lighting_albedo.png`, `appearance_albedo.png`, `lighting_residual.png`:
+  display-gamma diagnostic previews, plus a fingerprinted report. Edit the
+  linear-data maps above to change correction, not these previews.
+
+All map PNGs store direct 0..1 samples at 16 bits; edited 8-bit maps are also
+accepted. Use an editor that preserves linear-data values when editing shading.
+To recompute correction from edited shading/confidence/strength maps without
+loading models, write to a **new** folder:
+
+```powershell
+python scripts\portrait_lighting.py --portrait assets\PS_out\2003169.png --maps C:\Temp\drescher-lighting --out C:\Temp\drescher-lighting-edited
+```
+
+Alternatively, manually clean `corrected.png` in place. Fitting warns about
+that edit and records its actual current hash. The preparation must still
+match the original portrait's hash and dimensions.
+
+Pass `--prepared-portrait C:\Temp\drescher-lighting` and the existing
+`--parser-model` to either the fitter or the full prototype. This selects
+`--atlas-mode hybrid`: corrected pixels are matched to the selected pristine
+donor neck using positive linear-light gains, then landmark-warped and
+feathered into the atlas. Unlike additive gamma-RGB offsets, this does not
+crush dark facial detail to negative values before clipping. It never tints
+the donor's arm/neck textures. Gain limits still require visual review.
+
+Detection, identity embeddings, hair comparison and 3D reconstruction always
+use the **original** portrait. Preparation affects atlas pixels and the
+complexion estimate for donor ranking only. It is forwarded through safe-donor
+retries and fingerprinted in fit/prototype reports. Without preparation, the
+existing feature/photo defaults remain unchanged; hybrid requires preparation
+and a parser. No complexion labels, nationality-based assumptions, production
+ISO installation or animation modifications are introduced.
+
+This remains an offline experiment: model errors, uncovered donor artwork,
+expressions and exact-alpha palette quantization can still produce artifacts.
+Inspect the decoded native preview, not just the corrected photograph.
+
+### Verified preparation and preview probe
+
+The pinned models were run locally on CPU for Drescher, Binapfl, Ceesay and
+Hildebrandt (flatter-lit control), at resolution 768/four steps/seed zero.
+Preparation took approximately 181..194 seconds per portrait with four CPU
+threads on the development machine; this is not a general performance promise.
+Donors were fixed to PIDs 497, 401, 655 and 981 respectively for comparison,
+not selected automatically in this probe.
+
+Drescher completed the full preparation-to-prototype workflow. The other
+three reused original, hash-verified reconstructions, then fitted and encoded
+new atlases. All eight decoded home/away packages retained exact native face
+alpha, unchanged arm/neck resources and byte-identical high-head scene data
+to the previous reconstruction-based previews. Protected eye/teeth/mouth
+atlas tiles were unchanged before quantization. No ISO was modified.
+
+The calibrated correction reduced Drescher's broad lighting and avoided the
+first attempt's temple/eye over-brightening. Fine beard detail survived, but
+nose/eye shadows, donor boundaries and native palette grain remain. Binapfl
+also retains some feature contrast. Ceesay's intrinsic fit triggered the
+explicit poor-fit warning (maximum channel RMSE 0.0644 in linear light);
+colour matching avoided subtractive clipping, but the smile and native
+artifacts remain unacceptable. Hildebrandt retains the original features,
+with relatively little lighting correction needed.
+
+Strongly covered atlas RGB RMSE after native encoding was approximately
+9.58, 7.25, 8.65 and 7.13 out of 255 respectively. These are encoding errors,
+not likeness scores or evidence that the final heads are satisfactory.
+The model-free rerender of Drescher's actual 16-bit maps differed by at most
+one 8-bit channel value from inference-time correction. A no-preparation
+Ceesay feature-mode regression reproduced the prior atlas, coverage, face
+mask and flat-feature portrait pixel-for-pixel. The 53 focused preprocessing,
+parsing, fitting, prototype, reconstruction and deformation tests passed;
+Pylance syntax/signature requests timed out, so editor verification is not
+claimed.
+
+This validates an optional editable preprocessing foundation, **not** the
+90%-satisfactory quality target, production integration or facial animation.
 
 ## Created hairstyle graft investigation
 

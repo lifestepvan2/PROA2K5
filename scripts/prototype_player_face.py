@@ -7,19 +7,27 @@ from pathlib import Path
 
 import deform_player_face
 import fit_player_face
+import portrait_lighting
 import reconstruct_player_face
 
 
 def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
         tri: Path, params: Path, *, candidates: int = 12,
         selected_pid: int | None = None, parser_model: Path | None = None,
-        reference_pid: int | None = None, atlas_mode: str | None = None) -> dict:
+        reference_pid: int | None = None, atlas_mode: str | None = None,
+        prepared_portrait: Path | None = None) -> dict:
     if atlas_mode is None:
-        atlas_mode = "features" if parser_model is not None else "photo"
-    if atlas_mode not in ("photo", "features"):
-        raise ValueError("Atlas mode must be photo or features")
+        atlas_mode = "hybrid" if prepared_portrait is not None else ("features" if parser_model is not None else "photo")
+    if atlas_mode not in ("photo", "features", "hybrid"):
+        raise ValueError("Atlas mode must be photo, features or hybrid")
     if atlas_mode == "features" and parser_model is None:
         raise ValueError("Feature-only atlas requires --parser-model")
+    if atlas_mode == "hybrid" and (prepared_portrait is None or parser_model is None):
+        raise ValueError("Hybrid atlas requires --prepared-portrait and --parser-model")
+    if prepared_portrait is not None:
+        if atlas_mode != "hybrid":
+            raise ValueError("--prepared-portrait requires hybrid atlas mode")
+        portrait_lighting.load_prepared(prepared_portrait, portrait)
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     portrait_bytes = portrait.read_bytes()
@@ -30,7 +38,8 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
     model = reconstruct_player_face.run(snapshot, output / "reconstruction", onnx, bfm, tri, params)
     fitted = fit_player_face.run(iso, snapshot, output / "texture", limit=candidates,
                                  selected_pid=selected_pid, parser_model=parser_model,
-                                 reference_pid=reference_pid, atlas_mode=atlas_mode)
+                                 reference_pid=reference_pid, atlas_mode=atlas_mode,
+                                 prepared_portrait=prepared_portrait)
     if model["portrait_sha256"] != portrait_hash or fitted["portrait_sha256"] != portrait_hash:
         raise ValueError("Portrait changed between reconstruction and texture fitting")
     selection = fitted["selection"]
@@ -43,7 +52,7 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
         if index:
             fitted = fit_player_face.run(iso, snapshot, texture_dir, limit=1, selected_pid=pid,
                                          parser_model=parser_model, reference_pid=reference_pid,
-                                         atlas_mode=atlas_mode)
+                                         atlas_mode=atlas_mode, prepared_portrait=prepared_portrait)
             if fitted["portrait_sha256"] != portrait_hash:
                 raise ValueError("Portrait changed between reconstruction and texture fitting")
         try:
@@ -63,6 +72,8 @@ def run(iso: Path, portrait: Path, output: Path, onnx: Path, bfm: Path,
               "candidate_selection": selection, "rejected_donors": rejected,
               "complexion_reference": fitted.get("complexion_reference"),
               "atlas_mode": atlas_mode,
+              "lighting_preparation": fitted.get("lighting_preparation"),
+              "hybrid_colour_match": fitted.get("hybrid_colour_match"),
               "portrait_parser_sha256": fitted.get("portrait_parser_sha256"),
               "texture_folder": str(texture_dir.resolve()), "assets": native["assets"],
               "deformation": native["deformation"],
@@ -81,14 +92,15 @@ def main() -> None:
     parser.add_argument("--reference-pid", type=int,
                         help="Rank complexion against this PID's pristine home neck texture")
     parser.add_argument("--parser-model", type=Path, help="Verified local face parsing ONNX model")
-    parser.add_argument("--atlas-mode", choices=("photo", "features"),
-                        help="Default: features with a parser, otherwise photo; features requires --parser-model")
+    parser.add_argument("--atlas-mode", choices=("photo", "features", "hybrid"),
+                        help="Default: hybrid with a prepared portrait, features with a parser, otherwise photo")
+    parser.add_argument("--prepared-portrait", type=Path, help="Verified portrait_lighting output folder")
     args = parser.parse_args()
     try:
         report = run(args.iso_source, args.portrait, args.out, args.onnx, args.bfm,
                      args.tri, args.params, candidates=args.candidates, selected_pid=args.select_pid,
                      parser_model=args.parser_model, reference_pid=args.reference_pid,
-                     atlas_mode=args.atlas_mode)
+                     atlas_mode=args.atlas_mode, prepared_portrait=args.prepared_portrait)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'native' / 'preview' / 'index.html'}")
     except (OSError, ValueError, KeyError, struct.error) as error:

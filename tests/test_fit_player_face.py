@@ -107,6 +107,49 @@ class FaceFitTests(unittest.TestCase):
         brighter = fit.face_embed.skin_lab(image, face, lightness_quantile=.75)
         self.assertGreater(brighter[0], median[0])
 
+    def test_hybrid_detects_original_but_warps_corrected_pixels(self):
+        atlas = Image.new("RGBA", (256, 256), (120, 100, 80, 255))
+        neck = Image.new("RGB", (128, 64), (120, 85, 65))
+        original = Image.new("RGB", (64, 64), (190, 130, 90))
+        corrected = Image.new("RGB", (64, 64), (140, 110, 85))
+        face = {"points": np.zeros((106, 2)), "eyes": np.array([[0., 0.], [10., 0.]]),
+                "skin_lab": np.array([80., 0., 0.]), "pose": np.zeros(3),
+                "embedding": np.ones(2), "score": .9}
+        resources = {(b"TXTR", "face"): atlas, (b"TXTR", "neck"): neck,
+                     (b"SCNE", "hihead"): (None, None)}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "iso").write_bytes(b"iso")
+            original.save(root / "portrait.png")
+            with patch.object(fit, "detect", return_value=face) as detect, \
+                 patch.object(fit.portrait_lighting, "load_prepared",
+                              return_value=(corrected, np.ones((64, 64)), {"corrected_sha256": "prepared"})), \
+                 patch.object(fit.face_parsing, "portrait_labels_and_mask",
+                              return_value=(np.ones((64, 64)), np.ones((64, 64)))) as parsing, \
+                 patch.object(fit, "hair_mask", return_value=np.zeros((4, 4), dtype=bool)), \
+                 patch.object(fit, "fit_score", return_value=0.), \
+                 patch.object(fit, "shortlist", return_value=[(1, .9)]), \
+                 patch.object(fit.preview, "read_archive", return_value={}), \
+                 patch.object(fit.preview, "read_asset", return_value=(None, b"package")), \
+                 patch.object(fit.preview, "resources", return_value=resources), \
+                 patch.object(fit.preview, "scene_parts", return_value=[{"material": "face"}]), \
+                 patch.object(fit.preview, "texture", side_effect=lambda image, _w, _p: image), \
+                 patch.object(fit.preview, "export"), \
+                 patch.object(fit, "render_face", return_value=(atlas, np.zeros((4, 4)))), \
+                 patch.object(fit, "image_warp", return_value=(np.zeros((4, 4, 3)), np.ones((4, 4)))) as warp, \
+                 patch.object(fit, "project_atlas", return_value=(atlas, np.ones((256, 256)))) as project:
+                report = fit.run(root / "iso", root / "portrait.png", root / "result",
+                                 parser_model=root / "parser", prepared_portrait=root / "prepared")
+            np.testing.assert_array_equal(np.asarray(detect.call_args_list[0].args[0]), np.asarray(original))
+            np.testing.assert_array_equal(np.asarray(parsing.call_args.args[0]), np.asarray(original))
+            np.testing.assert_array_equal(warp.call_args.args[1]["points"], face["points"])
+            expected = fit.skin_tones.color.lab2rgb(
+                fit.skin_tones.skin_lab(neck).reshape(1, 1, 3))[0, 0] * 255
+            np.testing.assert_allclose(np.asarray(warp.call_args.args[0])[20, 20], expected, atol=1)
+            self.assertTrue(project.call_args.kwargs["flat_skin"])
+            self.assertEqual(report["atlas_mode"], "hybrid")
+            self.assertEqual(report["lighting_preparation"]["corrected_sha256"], "prepared")
+
     def test_identity_warp_samples_portrait_and_feathers_boundary(self):
         rng = np.random.default_rng(11)
         points = rng.uniform(18, 82, (106, 2))
@@ -220,6 +263,16 @@ class FaceFitTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "requires --parser-model"):
                 fit.run(Path("iso"), Path("portrait"), output, atlas_mode="features")
             self.assertFalse(output.exists())
+
+    def test_hybrid_requires_preparation_and_parser_before_creating_output(self):
+        for options in ({"atlas_mode": "hybrid"},
+                        {"prepared_portrait": Path("prepared")},
+                        {"prepared_portrait": Path("prepared"), "atlas_mode": "photo"}):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / "output"
+                with self.assertRaisesRegex(ValueError, "requires"):
+                    fit.run(Path("iso"), Path("portrait"), output, **options)
+                self.assertFalse(output.exists())
 
     def test_shortlist_includes_requested_donor_outside_embedding_top_k(self):
         with tempfile.TemporaryDirectory() as temporary:

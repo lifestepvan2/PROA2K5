@@ -20,6 +20,7 @@ from scipy.spatial import Delaunay, QhullError
 import face_embed
 import face_parsing
 import preview_player_head as preview
+import portrait_lighting
 import skin_tones
 from inventory_lettering_iso import asset_hash
 
@@ -402,22 +403,36 @@ def shortlist(embedding: np.ndarray, entries: dict, limit: int, include: list[in
 def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         include: list[int] | None = None, selected_pid: int | None = None,
         hair_weight: float = .05, parser_model: Path | None = None,
-        reference_pid: int | None = None, atlas_mode: str | None = None) -> dict:
+        reference_pid: int | None = None, atlas_mode: str | None = None,
+        prepared_portrait: Path | None = None) -> dict:
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     if not math.isfinite(hair_weight) or not 0 <= hair_weight <= 1:
         raise ValueError("Hair weight must be in 0..1")
     if atlas_mode is None:
-        atlas_mode = "features" if parser_model is not None else "photo"
-    if atlas_mode not in ("photo", "features"):
-        raise ValueError("Atlas mode must be photo or features")
+        atlas_mode = "hybrid" if prepared_portrait is not None else ("features" if parser_model is not None else "photo")
+    if atlas_mode not in ("photo", "features", "hybrid"):
+        raise ValueError("Atlas mode must be photo, features or hybrid")
     if atlas_mode == "features" and parser_model is None:
         raise ValueError("Feature-only atlas requires --parser-model")
+    if atlas_mode == "hybrid" and (prepared_portrait is None or parser_model is None):
+        raise ValueError("Hybrid atlas requires --prepared-portrait and --parser-model")
+    if prepared_portrait is not None and atlas_mode != "hybrid":
+        raise ValueError("--prepared-portrait requires hybrid atlas mode")
     with Image.open(portrait_path) as file:
         portrait = Image.new("RGB", file.size, "white")
         rgba = file.convert("RGBA")
         portrait.paste(rgba, mask=rgba.getchannel("A"))
     target = detect(portrait)
+    texture_portrait = portrait
+    preparation = None
+    skin_weight = None
+    if prepared_portrait is not None:
+        texture_portrait, skin_weight, preparation = portrait_lighting.load_prepared(prepared_portrait, portrait_path)
+        if np.count_nonzero(skin_weight > .5) < 100:
+            raise ValueError("Prepared portrait has too little reliable skin")
+        lab = skin_tones.color.rgb2lab(np.asarray(texture_portrait, dtype=float) / 255)
+        target = {**target, "skin_lab": np.median(lab[skin_weight > .5], axis=0)}
     labels = None
     portrait_mask = None
     if parser_model is not None:
@@ -482,6 +497,7 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         best = candidates[0]
     feature_mask = None
     warp_target = target
+    colour_match = None
     if atlas_mode == "features":
         if labels is None:
             raise ValueError("Feature-only atlas requires parsed portrait labels")
@@ -489,10 +505,17 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         donor_skin = skin_tones.color.lab2rgb(neck_lab.reshape(1, 1, 3))[0, 0] * 255
         portrait, feature_mask = feature_only_portrait(portrait, target, labels, donor_skin)
         warp_target = {**target, "skin_lab": neck_lab}
+    elif atlas_mode == "hybrid":
+        if skin_weight is None:
+            raise ValueError("Hybrid atlas requires prepared skin weights")
+        neck_lab = np.asarray(best["neck_lab"])
+        donor_skin = skin_tones.color.lab2rgb(neck_lab.reshape(1, 1, 3))[0, 0] * 255
+        portrait, colour_match = portrait_lighting.match_skin(texture_portrait, skin_weight, donor_skin)
+        warp_target = {**target, "skin_lab": neck_lab}
     mapped, alpha = image_warp(portrait, warp_target, best["landmarks"], best["depth"].shape,
                                portrait_mask=portrait_mask)
     atlas, coverage = project_atlas(best["atlas"], mapped, alpha, best["face"], best["depth"],
-                                    angles=best["angles"], flat_skin=atlas_mode == "features")
+                                    angles=best["angles"], flat_skin=atlas_mode in ("features", "hybrid"))
     output.mkdir(parents=True)
     atlas_path = output / "fitted_face.png"
     atlas.save(atlas_path)
@@ -503,6 +526,8 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
     if feature_mask is not None:
         portrait.save(output / "portrait_flat_features.png")
         Image.fromarray(feature_mask.astype(np.uint8) * 255).save(output / "portrait_features_mask.png")
+    if preparation is not None:
+        portrait.save(output / "portrait_hybrid.png")
     sheet = Image.new("RGB", (4 * 256, math.ceil(len(candidates) / 4) * 280), "white")
     draw = ImageDraw.Draw(sheet)
     for i, row in enumerate(candidates):
@@ -517,6 +542,7 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
               "portrait_skin_lab": target["skin_lab"].tolist(),
               "complexion_reference": reference,
               "atlas_mode": atlas_mode,
+              "lighting_preparation": preparation, "hybrid_colour_match": colour_match,
               "portrait_parser_sha256": face_parsing.MODEL_SHA256 if parser_model is not None else None,
               "hair_weight": hair_weight, "portrait_hair_mask_fraction": float(target_hair.mean()),
               "projection_pitch_yaw_degrees": best["angles"],
@@ -543,15 +569,17 @@ def main() -> None:
     parser.add_argument("--select-pid", type=int, help="Choose an included/tested PID instead of the best landmark score")
     parser.add_argument("--hair-weight", type=float, default=.05, help="Weight for experimental dark-hair silhouette distance (0 disables)")
     parser.add_argument("--parser-model", type=Path, help="Verified local face parsing ONNX model")
-    parser.add_argument("--atlas-mode", choices=("photo", "features"),
-                        help="Default: features with a parser, otherwise photo; features requires --parser-model")
+    parser.add_argument("--atlas-mode", choices=("photo", "features", "hybrid"),
+                        help="Default: hybrid with a prepared portrait, features with a parser, otherwise photo")
+    parser.add_argument("--prepared-portrait", type=Path, help="Verified portrait_lighting output folder")
     parser.add_argument("--reference-pid", type=int,
                         help="Rank complexion against this PID's pristine home neck texture")
     args = parser.parse_args()
     try:
         report = run(args.iso_source, args.portrait, args.out, limit=args.candidates,
                      include=args.include_pid, selected_pid=args.select_pid, hair_weight=args.hair_weight,
-                     parser_model=args.parser_model, reference_pid=args.reference_pid, atlas_mode=args.atlas_mode)
+                     parser_model=args.parser_model, reference_pid=args.reference_pid, atlas_mode=args.atlas_mode,
+                     prepared_portrait=args.prepared_portrait)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'preview' / 'index.html'}")
     except (OSError, ValueError, struct.error) as error:
