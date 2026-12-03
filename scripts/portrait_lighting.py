@@ -1,0 +1,336 @@
+"""Optional local Marigold preprocessing; never rewrites the source portrait."""
+import argparse
+import gc
+import hashlib
+import json
+import math
+import warnings
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+from scipy.optimize import nnls
+
+import face_parsing
+
+RGB_MAPS = ("shading", "albedo", "residual")
+MAPS = (*RGB_MAPS, "roughness", "metallicity", "skin_weight", "correction_weight")
+
+
+def digest(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+def portrait_image(path: Path) -> Image.Image:
+    with Image.open(path) as file:
+        rgba = file.convert("RGBA")
+        image = Image.new("RGB", file.size, "white")
+        image.paste(rgba, mask=rgba.getchannel("A"))
+    return image
+
+
+def linear(rgb: np.ndarray) -> np.ndarray:
+    rgb = np.asarray(rgb, dtype=np.float64)
+    return np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
+
+
+def srgb(rgb: np.ndarray) -> np.ndarray:
+    rgb = np.maximum(np.asarray(rgb, dtype=np.float64), 0)
+    return np.where(rgb <= .0031308, rgb * 12.92, 1.055 * rgb ** (1 / 2.4) - .055)
+
+
+def image_from_linear(rgb: np.ndarray) -> Image.Image:
+    rgb = rgb / np.maximum(1, rgb.max(axis=2, keepdims=True))
+    return Image.fromarray(np.uint8(np.rint(np.clip(srgb(rgb), 0, 1) * 255)))
+
+
+def validate_map(values: np.ndarray, shape: tuple[int, ...], name: str) -> np.ndarray:
+    values = np.asarray(values, dtype=np.float64)
+    if (values.shape != shape or not np.isfinite(values).all()
+            or np.any(values < 0) or np.any(values > 1)):
+        raise ValueError(f"Invalid {name}: expected finite 0..1 values with shape {shape}")
+    return values
+
+
+def save_map(path: Path, values: np.ndarray) -> None:
+    data = np.uint16(np.rint(np.clip(values, 0, 1) * 65535))
+    if data.ndim == 3:
+        data = cv2.cvtColor(data, cv2.COLOR_RGB2BGR)
+    ok, encoded = cv2.imencode(".png", data)
+    if not ok:
+        raise ValueError(f"Could not encode {path}")
+    path.write_bytes(encoded.tobytes())
+
+
+def read_map(path: Path, shape: tuple[int, ...]) -> np.ndarray:
+    data = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_UNCHANGED)
+    if data is None or data.dtype not in (np.uint8, np.uint16):
+        raise ValueError(f"Invalid editable PNG map: {path}")
+    if data.ndim == 3 and data.shape[2] == 3:
+        data = cv2.cvtColor(data, cv2.COLOR_BGR2RGB)
+    maximum = np.iinfo(data.dtype).max
+    return validate_map(data.astype(float) / maximum, shape, path.name)
+
+
+def material_skin_weight(labels: np.ndarray, roughness: np.ndarray,
+                         metallicity: np.ndarray, face: dict) -> np.ndarray:
+    shape = labels.shape
+    roughness = validate_map(roughness, shape, "roughness")
+    metallicity = validate_map(metallicity, shape, "metallicity")
+    points = np.asarray(face["points"])
+    eyes = np.asarray(face["eyes"])
+    if (points.shape != (106, 2) or eyes.shape != (2, 2)
+            or not np.isfinite(points).all() or not np.isfinite(eyes).all()):
+        raise ValueError("Invalid landmarks for material guidance")
+    yy = np.arange(shape[0])[:, None]
+    distance = np.linalg.norm(eyes[1] - eyes[0])
+    if distance < 8:
+        raise ValueError("Face too small for material guidance")
+    skin = labels == 1
+    # Upper-face skin seeds avoid treating a large beard as the skin material.
+    seeds = skin & (yy < points[52:71, 1].min() - .2 * distance)
+    if np.count_nonzero(seeds) < 100:
+        raise ValueError("Too little upper-face skin for material guidance")
+    material = np.stack((roughness, metallicity), axis=2)
+    reference = np.median(material[seeds], axis=0)
+    deviation = np.linalg.norm(material - reference, axis=2)
+    similarity = np.clip(1 - deviation / .2, 0, 1) ** 2
+    weight = skin * similarity
+    if np.count_nonzero(weight > .5) < 100:
+        raise ValueError("Too little material-consistent facial skin")
+    return weight
+
+
+def correct_lighting(image: Image.Image, shading: np.ndarray, albedo: np.ndarray,
+                     residual: np.ndarray, skin_weight: np.ndarray,
+                     correction_weight: np.ndarray, *, max_gain: float = 4) -> tuple[Image.Image, dict]:
+    if not math.isfinite(max_gain) or not 1 <= max_gain <= 8:
+        raise ValueError("Maximum lighting gain must be in 1..8")
+    rgb = np.asarray(image.convert("RGB"), dtype=float) / 255
+    shading = validate_map(shading, rgb.shape, "shading")
+    albedo = validate_map(albedo, rgb.shape, "albedo")
+    residual = validate_map(residual, rgb.shape, "residual")
+    skin_weight = validate_map(skin_weight, rgb.shape[:2], "skin_weight")
+    correction_weight = validate_map(correction_weight, rgb.shape[:2], "correction_weight")
+    reliable = skin_weight > .5
+    if np.count_nonzero(reliable) < 100:
+        raise ValueError("Too little reliable skin for lighting correction")
+    source = linear(rgb)
+    effective = np.empty_like(shading)
+    calibration = []
+    for channel in range(3):
+        predictors = np.column_stack(((albedo * shading)[..., channel][reliable],
+                                      residual[..., channel][reliable]))
+        coefficients, error = nnls(predictors, source[..., channel][reliable])
+        rmse = float(error / np.sqrt(predictors.shape[0]))
+        calibration.append({"diffuse_scale": float(coefficients[0]), "residual_scale": float(coefficients[1]),
+                            "linear_skin_rmse": rmse})
+        # Fit each up-to-scale term, then invert illumination without subtracting pixels.
+        effective[..., channel] = (coefficients[0] * shading[..., channel]
+                                   + coefficients[1] * residual[..., channel] / np.maximum(albedo[..., channel], .005))
+    if np.any(np.median(effective[reliable], axis=0) < .005):
+        raise ValueError("Too little illuminated skin for lighting correction")
+    if any(row["linear_skin_rmse"] > .05 for row in calibration):
+        warnings.warn("Marigold intrinsic fit exceeds 0.05 linear-light skin RMSE; inspect corrected.png", RuntimeWarning)
+    log_shading = np.log(np.maximum(effective, .005))
+    reference = np.median(log_shading[reliable], axis=0)
+    sigma = max(1, min(image.size) / 512)
+    smooth = cv2.GaussianBlur(log_shading, (0, 0), sigma)
+    raw_gain = reference - smooth
+    gain = np.clip(raw_gain, -math.log(max_gain), math.log(max_gain))
+    limited = float(np.mean(np.any(raw_gain != gain, axis=2)[reliable]))
+    if limited > .1:
+        warnings.warn("Lighting correction reached its gain limit on over 10% of reliable skin; inspect corrected.png",
+                      RuntimeWarning)
+    corrected = source * np.exp(gain * correction_weight[..., None])
+    result = image_from_linear(corrected)
+    return result, {"method": "nonnegative calibrated diffuse-plus-residual illumination",
+                    "calibration_rgb": calibration, "max_gain": max_gain,
+                    "reference_shading": np.exp(reference).tolist(), "blur_sigma": sigma,
+                    "gain_min": float(np.exp(gain).min()), "gain_max": float(np.exp(gain).max()),
+                    "reliable_skin_gain_limited_fraction": limited,
+                    "gamut_compressed_fraction": float(np.mean(corrected.max(axis=2) > 1))}
+
+
+def match_skin(image: Image.Image, skin_weight: np.ndarray,
+               donor_rgb: np.ndarray) -> tuple[Image.Image, dict]:
+    rgb = np.asarray(image.convert("RGB"), dtype=float) / 255
+    skin_weight = validate_map(skin_weight, rgb.shape[:2], "skin_weight")
+    donor_rgb = np.asarray(donor_rgb, dtype=float)
+    if (donor_rgb.shape != (3,) or not np.isfinite(donor_rgb).all()
+            or np.any(donor_rgb <= 0) or np.any(donor_rgb > 255)):
+        raise ValueError("Invalid donor skin colour")
+    selected = skin_weight > .5
+    if np.count_nonzero(selected) < 100:
+        raise ValueError("Too little reliable skin for donor matching")
+    source = np.median(linear(rgb)[selected], axis=0)
+    if np.any(source < .002):
+        raise ValueError("Reliable portrait skin is too dark for donor matching")
+    raw_gain = linear(donor_rgb / 255) / source
+    gain = np.clip(raw_gain, .125, 8)
+    if not np.allclose(raw_gain, gain):
+        warnings.warn("Donor skin match reached its bounded gain limit; inspect the preview", RuntimeWarning)
+    corrected = linear(rgb) * gain
+    return image_from_linear(corrected), {"linear_rgb_gain": gain.tolist(),
+                                         "gain_limited": bool(np.any(raw_gain != gain)),
+                                         "gamut_compressed_fraction": float(np.mean(corrected.max(axis=2) > 1))}
+
+
+def infer(image: Image.Image, model: Path, kind: str, *, device: str,
+          steps: int, resolution: int, seed: int) -> tuple[np.ndarray, dict]:
+    import torch
+    from diffusers import MarigoldIntrinsicsPipeline
+
+    if kind not in ("lighting", "appearance"):
+        raise ValueError("Marigold kind must be lighting or appearance")
+    if not model.is_dir():
+        raise ValueError(f"Local Marigold model directory does not exist: {model}")
+    config = json.loads((model / "model_index.json").read_text(encoding="utf-8"))
+    expected = ["albedo", "shading", "residual"] if kind == "lighting" else ["albedo", "material"]
+    properties = config.get("target_properties", {}) if isinstance(config, dict) else {}
+    if (not isinstance(config, dict) or config.get("_class_name") != "MarigoldIntrinsicsPipeline"
+            or not isinstance(properties, dict) or properties.get("target_names") != expected):
+        raise ValueError(f"Not a Marigold {kind} model: {model}")
+    contract = ({name: {"prediction_space": "linear", "up_to_scale": name != "albedo"} for name in expected}
+                if kind == "lighting" else
+                {"albedo": {"prediction_space": "srgb"},
+                 "material": {"prediction_space": "stack", "sub_target_names": ["roughness", "metallicity", None]},
+                 "roughness": {"prediction_space": "linear", "up_to_scale": False},
+                 "metallicity": {"prediction_space": "linear", "up_to_scale": False}})
+    if any(not isinstance(properties.get(name), dict)
+           or any(properties[name].get(key) != value for key, value in required.items())
+           for name, required in contract.items()):
+        raise ValueError(f"Unsupported Marigold {kind} prediction spaces or material channels")
+    if steps < 1 or resolution < 64 or resolution % 8:
+        raise ValueError("Use positive inference steps and a resolution >=64 divisible by 8")
+    files = sorted(model.rglob("*.safetensors")) + sorted(model.rglob("*.json")) + sorted(model.rglob("*.txt"))
+    provenance = {str(path.relative_to(model)): digest(path) for path in files}
+    pipeline = MarigoldIntrinsicsPipeline.from_pretrained(
+        str(model), local_files_only=True, use_safetensors=True,
+        variant="fp16", torch_dtype=torch.float32 if device == "cpu" else torch.float16)
+    pipeline.to(device)
+    generator = torch.Generator(device=device).manual_seed(seed)
+    with torch.inference_mode():
+        result = pipeline(image, num_inference_steps=steps, processing_resolution=resolution,
+                          generator=generator, output_type="np", match_input_resolution=True)
+    prediction = validate_map(result.prediction, (len(expected), image.height, image.width, 3), kind)
+    del pipeline
+    gc.collect()
+    return prediction, {"model": str(model.resolve()), "files_sha256": provenance,
+                         "device": device, "steps": steps, "resolution": resolution, "seed": seed,
+                         "target_properties": config["target_properties"]}
+
+
+def load_prepared(folder: Path, portrait: Path) -> tuple[Image.Image, np.ndarray, dict]:
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    original = portrait_image(portrait)
+    if not isinstance(report, dict) or report.get("schema") != 1 or report.get("portrait_sha256") != digest(portrait):
+        raise ValueError("Prepared lighting does not match the source portrait")
+    path = folder / "corrected.png"
+    image = portrait_image(path)
+    if image.size != original.size or list(image.size) != report.get("size"):
+        raise ValueError("Prepared portrait dimensions differ from the original")
+    weight = read_map(folder / "skin_weight.png", (image.height, image.width))
+    fingerprint = digest(path)
+    edited = fingerprint != report.get("corrected_sha256")
+    if edited:
+        warnings.warn("Using manually edited corrected.png from the lighting preparation", RuntimeWarning)
+    return image, weight, {"folder": str(folder.resolve()), "report_sha256": digest(folder / "report.json"),
+                            "corrected_sha256": fingerprint, "manually_edited": edited,
+                            "skin_weight_sha256": digest(folder / "skin_weight.png")}
+
+
+def run(portrait: Path, output: Path, *, lighting_model: Path | None = None,
+        appearance_model: Path | None = None, parser_model: Path | None = None,
+        maps: Path | None = None, device: str = "cpu", steps: int = 4,
+        resolution: int = 768, seed: int = 0, max_gain: float = 4) -> dict:
+    if output.exists():
+        raise ValueError(f"Output already exists: {output}")
+    portrait_hash = digest(portrait)
+    image = portrait_image(portrait)
+    provenance = {}
+    diagnostics = {}
+    if maps is not None:
+        report = json.loads((maps / "report.json").read_text(encoding="utf-8"))
+        if (not isinstance(report, dict) or report.get("schema") != 1 or report.get("portrait_sha256") != portrait_hash
+                or report.get("size") != list(image.size)):
+            raise ValueError("Editable maps do not match the source portrait")
+        values = {name: read_map(maps / (name + ".png"),
+                                (image.height, image.width, 3) if name in RGB_MAPS else (image.height, image.width))
+                  for name in MAPS}
+        provenance = {"edited_maps_from": str(maps.resolve()), "source_report_sha256": digest(maps / "report.json"),
+                      "models": report.get("provenance")}
+    else:
+        if lighting_model is None or appearance_model is None or parser_model is None:
+            raise ValueError("Inference requires local --lighting-model, --appearance-model and --parser-model")
+        import fit_player_face
+
+        face = fit_player_face.detect(image)
+        labels, mask = face_parsing.portrait_labels_and_mask(image, face, parser_model)
+        lighting, lighting_info = infer(image, lighting_model, "lighting", device=device,
+                                        steps=steps, resolution=resolution, seed=seed)
+        appearance, appearance_info = infer(image, appearance_model, "appearance", device=device,
+                                            steps=steps, resolution=resolution, seed=seed)
+        roughness, metallicity = appearance[1, ..., 0], appearance[1, ..., 1]
+        skin = material_skin_weight(labels, roughness, metallicity, face)
+        strength = np.ones(labels.shape, dtype=np.float32)
+        strength[np.isin(labels, (4, 5))] = .35
+        strength[np.isin(labels, (2, 3, 11, 12, 13))] = .65
+        strength = cv2.GaussianBlur(strength, (0, 0), 1)
+        values = {"shading": lighting[1], "albedo": lighting[0], "residual": lighting[2],
+                  "roughness": roughness, "metallicity": metallicity,
+                  "skin_weight": skin, "correction_weight": mask * strength}
+        diagnostics = {"lighting_albedo": srgb(lighting[0]), "lighting_residual": srgb(lighting[2]),
+                       "appearance_albedo": appearance[0]}
+        provenance = {"lighting": lighting_info, "appearance": appearance_info,
+                      "parser_sha256": digest(parser_model)}
+    if digest(portrait) != portrait_hash:
+        raise ValueError("Portrait changed during lighting preparation")
+    corrected, correction = correct_lighting(image, values["shading"], values["albedo"], values["residual"], values["skin_weight"],
+                                             values["correction_weight"], max_gain=max_gain)
+    output.mkdir(parents=True)
+    for name, value in values.items():
+        save_map(output / (name + ".png"), value)
+    for name, value in diagnostics.items():
+        Image.fromarray(np.uint8(np.rint(np.clip(value, 0, 1) * 255))).save(output / (name + ".png"))
+    corrected.save(output / "corrected.png")
+    image.save(output / "original.png")
+    report = {"schema": 1, "portrait_sha256": portrait_hash, "size": list(image.size),
+              "corrected_sha256": digest(output / "corrected.png"), "provenance": provenance,
+              "map_sha256": {name: digest(output / (name + ".png")) for name in MAPS},
+              "correction": correction,
+              "limitations": ["Material estimates are not semantic beard labels.",
+                              "Up-to-scale shading corrects local variation, not absolute skin tone.",
+                              "Diffuse and residual scales are fitted on skin; model errors can still affect features.",
+                              "Single-image shadow recovery and identity preservation are not guaranteed."]}
+    (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("portrait", "out", "lighting-model", "appearance-model", "parser-model", "maps"):
+        parser.add_argument("--" + name, type=Path, required=name in ("portrait", "out"))
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--steps", type=int, default=4)
+    parser.add_argument("--resolution", type=int, default=768)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--max-gain", type=float, default=4)
+    args = parser.parse_args()
+    try:
+        report = run(args.portrait, args.out, lighting_model=args.lighting_model,
+                     appearance_model=args.appearance_model, parser_model=args.parser_model,
+                     maps=args.maps, device=args.device, steps=args.steps,
+                     resolution=args.resolution, seed=args.seed, max_gain=args.max_gain)
+        print(json.dumps(report, indent=2))
+    except (OSError, ValueError, ImportError, RuntimeError) as error:
+        parser.exit(1, f"ERROR: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
