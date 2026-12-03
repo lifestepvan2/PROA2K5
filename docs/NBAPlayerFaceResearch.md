@@ -620,6 +620,53 @@ unresolved; these results do not establish in-game readiness or the broader
 90%-satisfactory target. Existing unprepared face-pipeline defaults and ISO
 build behaviour are unchanged.
 
+### Albedo-guided material-detail recovery and forehead coverage
+
+Add `--detail-strength 0.8` to the albedo preparation command to recover lips,
+eyebrows and material-supported facial hair from the **prepared photograph**.
+The default is zero, preserving the direct-albedo experiment. Strength must
+be in 0..1 and requires `--albedo`. This is not a whole-face photo blend:
+
+- Reliable parsed skin estimates a smooth, per-channel log illumination ratio
+  between albedo and photograph. A weak global skin prior regularizes sparse
+  support inside a dense beard; positive gains are bounded to 1/4..4.
+- Parsed lips, mouth and eyebrows receive locally relit photograph detail.
+  Beard recovery additionally requires lower-face skin, material disagreement
+  with plain skin and a dark feature in the generated albedo. A dark portrait
+  shadow alone does not qualify as beard.
+- Feature masks are feathered. Pixels outside them remain exactly albedo
+  pixels before the separate original-eye restoration.
+- `detail_restore_mask.png` and the illumination/mask parameters are recorded
+  in the hashed preparation report. Fine grain or residual lighting can return
+  inside recovered features; generated material classification can be wrong.
+
+The old projection only extrapolates a short strip above the brows. This left
+upper donor forehead artwork exposed, explaining the conspicuous horizontal
+boundary even with clean albedo. Optional `--full-forehead` on the fitter or
+prototype instead pairs nine parsed skin-boundary anchors in eye-aligned
+coordinates. Skin rays stop at hair/headwear rather than sampling through it.
+Occluded columns are reported and stay conservative; fewer than three visible
+columns fail explicitly. This option requires the parser and is forwarded
+through donor retries. The original photograph still supplies all landmarks
+and reconstruction inputs.
+
+A controlled four-player ablation separately encoded detail-only,
+forehead-only and combined heads, holding donor, reconstructed geometry,
+native alpha and body resources fixed. At strength 0.8, the combined variant
+restored visible lip/brow/beard detail. Mean low-frequency Lab gradient on
+the *old* forehead transition band fell approximately 44..66% relative to
+direct albedo. This diagnostic uses sigma-2 smoothed decoded front renders,
+a fixed donor-skin forehead ROI and the previous 4..96% coverage band.
+It measures that former boundary, not all possible new seams: whole-forehead
+95th-percentile gradients still increased for Drescher and Hildebrandt near
+the hairline. Side-face donor transitions also remain visible.
+
+Across the same four heads, high-frequency native encoding error remained
+approximately 14..25% below corrected-photo transfer, but generally increased
+over direct albedo as real feature detail was recovered. These diagnostics
+do not establish likeness or artifact-free output. Both options remain
+experimental and disabled by default.
+
 ## Created hairstyle graft investigation
 
 An offline geometry-only probe aligned head-5 created hairstyles 5 and 22 to

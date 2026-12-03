@@ -168,11 +168,64 @@ def forehead(points: np.ndarray, eyes: np.ndarray) -> np.ndarray:
     return np.column_stack((np.linspace(left, right, 7), np.full(7, top)))
 
 
+def skin_forehead(face: dict, labels: np.ndarray) -> tuple[np.ndarray, dict]:
+    """Follow visible skin above the brows, stopping at hair or headwear."""
+    points = np.asarray(face["points"], dtype=float)
+    eyes = np.asarray(face["eyes"], dtype=float)
+    if (points.shape != (106, 2) or eyes.shape != (2, 2) or labels.ndim != 2
+            or not np.isfinite(points).all() or not np.isfinite(eyes).all()):
+        raise ValueError("Invalid landmarks or labels for forehead projection")
+    distance = np.linalg.norm(eyes[1] - eyes[0])
+    if distance < 8:
+        raise ValueError("Eyes too close for forehead projection")
+    brow = aligned(points[np.r_[43:52, 97:106]], eyes)
+    xs = np.linspace(brow[:, 0].min(), brow[:, 0].max(), 9)
+    top = float(np.percentile(brow[:, 1], 15)) - .04
+    ys = np.arange(top, top - 2, -1 / distance)
+    right = (eyes[1] - eyes[0]) / distance
+    down = np.array([-right[1], right[0]])
+    center = eyes.mean(axis=0)
+    anchors = []
+    occluded = []
+    for index, x in enumerate(xs):
+        coords = center + distance * (
+            (x + np.linspace(-.025, .025, 5))[None, :, None] * right
+            + ys[:, None, None] * down)
+        sampled = cv2.remap(labels.astype(np.float32), coords[..., 0].astype(np.float32),
+                             coords[..., 1].astype(np.float32), cv2.INTER_NEAREST,
+                             borderMode=cv2.BORDER_CONSTANT)
+        skin = (np.mean(sampled == 1, axis=1) >= .6).astype(np.uint8)[:, None]
+        skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, np.ones((3, 1), np.uint8),
+                                borderType=cv2.BORDER_REPLICATE)[:, 0]
+        starts = np.flatnonzero(skin[:max(1, round(distance * .25))])
+        y = top
+        if not len(starts):
+            occluded.append(index)
+        else:
+            end = int(starts[0])
+            while end + 1 < len(skin) and skin[end + 1]:
+                end += 1
+            y = min(top, ys[end] + max(1, .02 * distance) / distance)
+        anchors.append(center + distance * (x * right + y * down))
+    if len(occluded) > 6:
+        raise ValueError("Too little visible forehead skin for extended projection")
+    anchors = np.asarray(anchors)
+    return anchors, {"anchors": anchors.tolist(), "occluded_columns": occluded}
+
+
 def image_warp(image: Image.Image, target: dict, donor: dict, shape: tuple[int, int], *,
-               portrait_mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+               portrait_mask: np.ndarray | None = None,
+               forehead_points: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Map the portrait to the donor's projected landmark triangles."""
-    source = np.vstack((target["points"], forehead(target["points"], target["eyes"])))
-    dest = np.vstack((donor["points"], forehead(donor["points"], donor["eyes"])))
+    if forehead_points is None:
+        forehead_points = (forehead(target["points"], target["eyes"]),
+                           forehead(donor["points"], donor["eyes"]))
+    source_forehead, dest_forehead = (np.asarray(points) for points in forehead_points)
+    if (source_forehead.ndim != 2 or source_forehead.shape[1] != 2
+            or source_forehead.shape != dest_forehead.shape or len(source_forehead) < 3):
+        raise ValueError("Invalid paired forehead anchors")
+    source = np.vstack((target["points"], source_forehead))
+    dest = np.vstack((donor["points"], dest_forehead))
     if not np.isfinite(source).all() or not np.isfinite(dest).all():
         raise ValueError("Non-finite landmarks")
     try:
@@ -404,7 +457,7 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         include: list[int] | None = None, selected_pid: int | None = None,
         hair_weight: float = .05, parser_model: Path | None = None,
         reference_pid: int | None = None, atlas_mode: str | None = None,
-        prepared_portrait: Path | None = None) -> dict:
+        prepared_portrait: Path | None = None, full_forehead: bool = False) -> dict:
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     if not math.isfinite(hair_weight) or not 0 <= hair_weight <= 1:
@@ -419,6 +472,8 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         raise ValueError("Hybrid atlas requires --prepared-portrait and --parser-model")
     if prepared_portrait is not None and atlas_mode != "hybrid":
         raise ValueError("--prepared-portrait requires hybrid atlas mode")
+    if full_forehead and parser_model is None:
+        raise ValueError("--full-forehead requires --parser-model")
     with Image.open(portrait_path) as file:
         portrait = Image.new("RGB", file.size, "white")
         rgba = file.convert("RGBA")
@@ -512,8 +567,18 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
         donor_skin = skin_tones.color.lab2rgb(neck_lab.reshape(1, 1, 3))[0, 0] * 255
         portrait, colour_match = portrait_lighting.match_skin(texture_portrait, skin_weight, donor_skin)
         warp_target = {**target, "skin_lab": neck_lab}
+    forehead_points = None
+    forehead_report = None
+    if full_forehead:
+        if labels is None or parser_model is None:
+            raise ValueError("Extended forehead projection requires parsed skin")
+        donor_labels, _ = face_parsing.portrait_labels_and_mask(best["render"], best["landmarks"], parser_model)
+        source_anchors, source_info = skin_forehead(target, labels)
+        donor_anchors, donor_info = skin_forehead(best["landmarks"], donor_labels)
+        forehead_points = (source_anchors, donor_anchors)
+        forehead_report = {"method": "paired visible-skin boundaries", "source": source_info, "donor": donor_info}
     mapped, alpha = image_warp(portrait, warp_target, best["landmarks"], best["depth"].shape,
-                               portrait_mask=portrait_mask)
+                               portrait_mask=portrait_mask, forehead_points=forehead_points)
     atlas, coverage = project_atlas(best["atlas"], mapped, alpha, best["face"], best["depth"],
                                     angles=best["angles"], flat_skin=atlas_mode in ("features", "hybrid"))
     output.mkdir(parents=True)
@@ -542,6 +607,7 @@ def run(source: Path, portrait_path: Path, output: Path, *, limit: int = 12,
               "portrait_skin_lab": target["skin_lab"].tolist(),
               "complexion_reference": reference,
               "atlas_mode": atlas_mode,
+              "forehead_projection": forehead_report,
               "lighting_preparation": preparation, "hybrid_colour_match": colour_match,
               "portrait_parser_sha256": face_parsing.MODEL_SHA256 if parser_model is not None else None,
               "hair_weight": hair_weight, "portrait_hair_mask_fraction": float(target_hair.mean()),
@@ -572,6 +638,8 @@ def main() -> None:
     parser.add_argument("--atlas-mode", choices=("photo", "features", "hybrid"),
                         help="Default: hybrid with a prepared portrait, features with a parser, otherwise photo")
     parser.add_argument("--prepared-portrait", type=Path, help="Verified portrait_lighting output folder")
+    parser.add_argument("--full-forehead", action="store_true",
+                        help="Extend projection to parsed skin/hair boundaries; requires --parser-model")
     parser.add_argument("--reference-pid", type=int,
                         help="Rank complexion against this PID's pristine home neck texture")
     args = parser.parse_args()
@@ -579,7 +647,7 @@ def main() -> None:
         report = run(args.iso_source, args.portrait, args.out, limit=args.candidates,
                      include=args.include_pid, selected_pid=args.select_pid, hair_weight=args.hair_weight,
                      parser_model=args.parser_model, reference_pid=args.reference_pid, atlas_mode=args.atlas_mode,
-                     prepared_portrait=args.prepared_portrait)
+                     prepared_portrait=args.prepared_portrait, full_forehead=args.full_forehead)
         print(json.dumps(report, indent=2))
         print(f"Open {args.out / 'preview' / 'index.html'}")
     except (OSError, ValueError, struct.error) as error:

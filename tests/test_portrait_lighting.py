@@ -15,6 +15,45 @@ import portrait_lighting as lighting
 
 
 class PortraitLightingTests(unittest.TestCase):
+    def test_albedo_detail_recovers_features_without_transferring_skin_shadows(self):
+        labels = np.ones((120, 120), dtype=np.uint8)
+        labels[40:44, 34:50] = 2
+        labels[40:44, 70:86] = 3
+        labels[76:81, 50:70] = 12
+        albedo = np.full((120, 120, 3), (170, 135, 110), dtype=np.uint8)
+        albedo[labels > 1] = (120, 95, 80)
+        albedo[84:102, 45:75] = (60, 45, 35)
+        reflectance = lighting.linear(albedo / 255)
+        reflectance[labels == 12] *= [1.1, .6, .6]
+        reflectance[labels == 2] *= .3
+        reflectance[labels == 3] *= .3
+        reflectance[86:100:2, 45:75] *= .3
+        reflectance[80:100, 8:20] *= .2
+        # A broad coloured cast covers skin and features on one side.
+        reflectance[:, :60] *= [.55, .65, .75]
+        source = lighting.image_from_linear(reflectance)
+        weight = np.ones(labels.shape)
+        weight[84:102, 45:75] = 0
+        weight[80:100, 8:20] = 0
+        points = np.full((106, 2), 60.)
+        points[52:71, 1] = np.linspace(76, 81, 19)
+        face = {"points": points, "eyes": np.array([[40., 50.], [80., 50.]])}
+        result, mask, report = lighting.restore_albedo_detail(
+            Image.fromarray(albedo), source, labels, weight, face, strength=.8)
+        rgb = np.asarray(result)
+        np.testing.assert_array_equal(rgb[mask == 0], albedo[mask == 0])
+        np.testing.assert_array_equal(rgb[20, 30], albedo[20, 30])
+        np.testing.assert_array_equal(rgb[90, 14], albedo[90, 14])
+        self.assertLess(rgb[42, 42].mean(), albedo[42, 42].mean() * .8)
+        self.assertGreater(rgb[78, 64, 0] / rgb[78, 64, 1], 1.5)
+        self.assertGreater(rgb[91, 65].mean() - rgb[90, 65].mean(), 8)
+        self.assertLess(abs(float(rgb[42, 42].mean()) - rgb[42, 78].mean()), 10)
+        self.assertEqual(report["strength"], .8)
+        with self.assertRaisesRegex(ValueError, "strength"):
+            lighting.restore_albedo_detail(Image.fromarray(albedo), source, labels, weight, face, strength=np.nan)
+        with self.assertRaisesRegex(ValueError, "Too little reliable skin"):
+            lighting.restore_albedo_detail(Image.fromarray(albedo), source, labels, weight * 0, face, strength=.8)
+
     def test_direct_albedo_restores_only_eyes_with_local_colour_matching(self):
         labels = np.ones((96, 96), dtype=np.uint8)
         labels[32:39, 25:36] = 4
@@ -70,7 +109,9 @@ class PortraitLightingTests(unittest.TestCase):
             labels = np.ones((96, 96), dtype=np.uint8)
             labels[32:39, 25:36] = 4
             labels[32:39, 60:71] = 5
-            face = {"eyes": np.array([[30., 35.], [65., 35.]])}
+            points = np.full((106, 2), 50.)
+            points[52:71, 1] = 65
+            face = {"points": points, "eyes": np.array([[30., 35.], [65., 35.]])}
             with patch.object(fit_player_face, "detect", return_value=face) as detect, \
                  patch.object(lighting.face_parsing, "portrait_labels_and_mask",
                               return_value=(labels, np.ones((96, 96)))):
@@ -83,6 +124,16 @@ class PortraitLightingTests(unittest.TestCase):
                     self.assertFalse(provenance["manually_edited"])
                     self.assertEqual(result["portrait_sha256"], report["portrait_sha256"])
                     self.assertTrue((target / "eye_restore_mask.png").exists())
+                labels[25:28, 25:36] = 2
+                labels[65:69, 40:56] = 12
+                target = root / "detail"
+                result = lighting.prepare_albedo(photo, prepared, target, root / "parser",
+                                                 detail_strength=.8)
+                _, _, provenance = lighting.load_prepared(target, photo)
+                self.assertEqual(provenance["texture_source"], "lighting-albedo-detail")
+                self.assertEqual(result["correction"]["detail"]["strength"], .8)
+                self.assertEqual(result["map_sha256"]["detail_restore_mask"],
+                                 lighting.digest(target / "detail_restore_mask.png"))
             np.testing.assert_array_equal(np.asarray(detect.call_args.args[0]), np.asarray(original))
             self.assertEqual(lighting.digest(photo), report["portrait_sha256"])
 

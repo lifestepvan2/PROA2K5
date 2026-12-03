@@ -105,11 +105,13 @@ class PrototypeFaceTests(unittest.TestCase):
                      {"assets": {}, "deformation": {}, "limitations": []}]):
                 report = prototype.run(root / "iso", portrait, root / "output", root / "onnx",
                                        root / "bfm", root / "tri", root / "params",
-                                       parser_model=root / "parser", prepared_portrait=root / "prepared")
+                                       parser_model=root / "parser", prepared_portrait=root / "prepared",
+                                       full_forehead=True)
             self.assertEqual(reconstruct.call_args.args[0].read_bytes(), b"original")
             self.assertEqual([call.kwargs["prepared_portrait"] for call in fit.call_args_list],
                              [root / "prepared", root / "prepared"])
             self.assertEqual([call.kwargs["atlas_mode"] for call in fit.call_args_list], ["hybrid", "hybrid"])
+            self.assertTrue(all(call.kwargs["full_forehead"] for call in fit.call_args_list))
             self.assertEqual(report["lighting_preparation"], second["lighting_preparation"])
 
     def test_parser_defaults_to_features_and_photo_can_be_requested(self):

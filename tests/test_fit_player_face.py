@@ -21,6 +21,25 @@ def quad():
 
 
 class FaceFitTests(unittest.TestCase):
+    def test_skin_forehead_extends_to_hairline_but_stops_at_headwear(self):
+        points = np.full((106, 2), 60.)
+        points[np.r_[43:52, 97:106]] = np.column_stack((
+            np.linspace(35, 85, 18), np.full(18, 50.)))
+        face = {"points": points, "eyes": np.array([[40., 60.], [80., 60.]])}
+        labels = np.ones((120, 120), dtype=np.uint8)
+        labels[:20] = 17
+        anchors, report = fit.skin_forehead(face, labels)
+        self.assertLess(anchors[:, 1].max(), 23)
+        self.assertGreaterEqual(anchors[:, 1].min(), 20)
+        self.assertEqual(report["occluded_columns"], [])
+        labels[32:42] = 18
+        band, _ = fit.skin_forehead(face, labels)
+        self.assertGreaterEqual(band[:, 1].min(), 42)
+        with self.assertRaisesRegex(ValueError, "Too little visible forehead"):
+            fit.skin_forehead(face, labels * 0)
+        with self.assertRaisesRegex(ValueError, "--full-forehead requires --parser-model"):
+            fit.run(Path("iso"), Path("portrait"), Path("output"), full_forehead=True)
+
     def test_face_selection_ignores_only_weak_nested_detections(self):
         face = SimpleNamespace(bbox=[186, 104, 324, 296], det_score=.86)
         artifact = SimpleNamespace(bbox=[257, 129, 288, 173], det_score=.21)
