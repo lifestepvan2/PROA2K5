@@ -199,20 +199,31 @@ and `outlined` workflows remain independent. Cold boot rebuilt ISOs without an
 old savestate.
 Resetting lettering colours preserves the home/away variant selections.
 
-### Optional fan-texture review copies
+### Per-team texture review copies
 
 ```powershell
-python scripts\generate_fans.py --020
+# Existing manual jerseys are inputs; no player uniforms are generated:
+python scripts\generate_textures.py --19
+# Also generate every warmup copy:
+python scripts\generate_textures.py --19 --wh
+# Generate home and/or away placeholder jerseys and shorts:
+python scripts\generate_textures.py --19 --uh
+python scripts\generate_textures.py --19 --ua
+python scripts\generate_textures.py --19 --uh --ua
+# Jerseys, shorts and all warmups:
+python scripts\generate_textures.py --19 --all
 ```
 
-Use the three-digit **roster slot** (`--012` through `--029` for the assigned
-ProA teams), not the crowd package number. Add `team.colorprimary` and
+Each run requires exactly one **roster slot** (`--12` through `--29` for the
+assigned ProA teams); three-digit aliases such as `--019` are also accepted.
+This is not the crowd package number. `--uh/ua` is an additional shortcut for
+`--uh --ua`. Add `team.colorprimary` and
 `team.colorsecondary` to that slot's JSON first. These remain optional for
 existing build workflows, but the generator requires both explicitly and never
 falls back to another colour. The JSON must also contain home and away
 `uniforms.<variant>.numbers.fill` controls.
 
-Each invocation creates a new `texture_auto/fans/slot_020_<unique>/` folder
+Each invocation creates a new `texture_auto/textures/slot_019_<unique>/` folder
 outside the live workspace. PNGs have the current target masters' filenames,
 including their native IDs. Its main tree mirrors the contents of the live
 `uniforms/` folder, and optional crowd choices sit beside it in `alt/`:
@@ -245,6 +256,39 @@ Renamed or moved masters are resolved by native ID and retain their current
 paths within `uniforms/`; generated destinations outside that tree are refused.
 Rerunning never overwrites earlier review copies or live edits. The output
 folder is Git-ignored.
+
+#### Optional placeholder uniforms and ordering
+
+Without flags, both player jerseys are read directly from the live workspace,
+assumed to contain the desired artwork. There is no pristine/manual-art check,
+and no player jersey, shorts or warmup is included in the output.
+
+`--uh` generates home placeholder jerseys/shorts; `--ua` generates away
+placeholders. Selected player jerseys are rendered **before** the fan clothing.
+The new images are used directly in memory for the crowd jersey and varsity
+insets, while an unselected side still uses its existing live artwork. No
+intermediate copy into the workspace or second generator run is needed.
+
+The selected side is also duplicated into its gameplay, preview and every
+selectable alternate destination following the ISO build's opposite-side donor
+rules, including unnamed `hash_*` packages. Each copy retains its target filename
+and alpha. These flags use the existing baseline templates: home is near-white
+(`#f0f0f0`) with `team.colorjersey1` trim; away uses `colorjersey1` with
+`colorjersey2` trim. Jerseys receive the league and club chest logos; shorts
+retain the template's shaded body/stripe structure.
+
+`--wh` generates the warmup torso, sleeves and trousers in `colorjersey1`, with
+the club badge on the torso. It includes **all** matching home, away and
+alternate warmup packages, not just folders whose name starts with `wh`.
+Each package must contain editable `top` (512x256), `slv` and `pnt` (256x256)
+masters. Renamed folders are resolved by native ID as elsewhere.
+
+`--all` combines `--uh --ua --wh`. All modes remain review-only and use the
+selected team's colours from this native workspace, never the legacy palette.
+Existing baseline rendering helpers are reused from
+[`create_baseline_jersey.py`](../../scripts/create_baseline_jersey.py); its command
+entrypoint now forwards to this same per-team workflow instead of editing live
+masters or running all teams.
 
 The generator reuses the logo-free grayscale
 [`fan1_tmpl.png`](../../texture_templates/fan1_tmpl.png) for cloth wrinkles,
@@ -427,7 +471,8 @@ each package directly, with colours already following the build's donor rules.
 
 Each run produces eleven main crowd PNGs, three optional alternatives in `alt/`,
 one trainer shirt, one cutscene cheerleader atlas, and all matching low-resolution
-crowd, cheerteam/bboy and band textures. Counts depend on the team's alternate
+crowd, cheerteam/bboy and band textures, plus any explicitly requested player
+uniforms/warmups. Counts depend on the team's alternate
 packages. Choose main **or** `alt` independently for the crowd jersey, varsity
 and sign; each alternative keeps its final target filename.
 All required inputs are validated/rendered before a review folder is created,
@@ -447,7 +492,7 @@ python scripts\lettering_workspace.py build --workspace texture_workspace_ISO\te
 
 `build_roster.py --team-palettes texture_workspace_ISO\team_palettes` reads the UI
 colours here; season automation passes that workspace automatically.
-`create_baseline_jersey.py` still reads cloth colours from the original workspace.
+`generate_textures.py` also reads its optional baseline cloth colours here.
 `proa_teams.csv` now contains only names/arena metadata.
 Season updates accept `--team-palettes PATH` (the old `--lettering-workspace`
 spelling is an alias) and use the same directory for roster and ISO generation.

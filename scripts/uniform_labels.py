@@ -7,11 +7,11 @@ Clearly team-labelled role files live in texture_workspace/uniforms/<Team>/ and 
                                          LOD__PistonsShortsHome__32x16__8765432a.png
 
   ROLE   MASTER (edit this one) | COPY (same size, generated from the MASTER) | LOD (smaller, resized from the MASTER)
-  LABEL  groups MASTER + COPYs + LODs. Characters [A-Za-z0-9-] only. The generator (create_baseline_jersey.py) additionally
-         reads <Team><Item><Variant> from it:  Team = NBA / in-game name (Pistons, 76ers, ...)
+  LABEL  groups MASTER + COPYs + LODs. Characters [A-Za-z0-9-] only. Historical baseline labels encode
+         <Team><Item><Variant>:  Team = NBA / in-game name (Pistons, 76ers, ...)
          Item = Jersey | Shorts | WUtorso | WUsleeves | WUlegs,  Variant = Home | Away | Alt (optional counter) or a number.
-         Numbered variants are generated in the home style, Alt is skipped. Other labels (Legends1, Unsorted3, ...) work for
-         the inheritance but are ignored by the generator.
+         Other labels (Legends1, Unsorted3, ...) also work for inheritance. The native generate_textures.py
+         workflow uses manifest identities and uniform-selection donors, not these legacy labels.
   RES    informational (checked against the real size, a mismatch is only warned about)
   ID     8 hex characters - the ONLY thing that decides which in-game texture is replaced (never edit it)
 

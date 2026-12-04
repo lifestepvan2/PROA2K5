@@ -1,9 +1,14 @@
-"""Generate crowd clothing review copies, never editing live texture masters.
+"""Generate per-team texture review copies, never editing live texture masters.
 
-    python scripts\\generate_fans.py --020
+    python scripts\\generate_textures.py --19
+    python scripts\\generate_textures.py --19 --wh --uh --ua
 
 Requires team.colorprimary and colorsecondary in the selected native team palette. Each invocation
-writes a new folder under texture_auto/fans, using the live masters' filenames.
+writes a new folder under texture_auto/textures, using the live masters' filenames.
+By default, fan merch uses existing home/away jerseys without generating player uniforms.
+--uh/--ua optionally generate home/away jerseys and shorts, including preview and
+alternate donor copies, before using those new jerseys for fan merch.
+--wh adds all warmup copies; --all enables all three options.
 The crowd jersey uses the away uniform over white; alt uses home over primary.
 Sweatshirts use primary fabric. Generic shirts retain their art, with team-logo
 caps alternating between primary and dark grey in alphabetical variant order.
@@ -31,6 +36,7 @@ import openpyxl
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 import generate_number_templates as number_templates
+import create_baseline_jersey as baseline
 import jersey_numbers
 import player_database
 import team_palettes
@@ -52,7 +58,7 @@ TRAINER_TEMPLATE = native.ROOT / "texture_templates" / "fan_trainer_tmpl.png"
 BAND_TEMPLATE = native.ROOT / "texture_templates" / "fan_band_tmpl.png"
 LOW_REFERENCE = native.ROOT / "texture_templates" / "reference" / "fans_3dcrowd"
 LOW_NAMES = tuple(f"3dcrowd{index:02}" for index in range(13))
-OUTPUT = native.ROOT / "texture_auto" / "fans"
+OUTPUT = native.ROOT / "texture_auto" / "textures"
 SIZE = (256, 128)
 DARK_GREY = (48, 48, 48)
 SHIRT_REGIONS = ((0, 0, 158, 128), (158, 74, 256, 128))
@@ -313,17 +319,21 @@ def render_band(source: Image.Image, template: Image.Image,
     return result
 
 
-def uniform_sides(slot: int, source: Path = number_templates.SOURCE) -> dict[str, str]:
+def uniform_sides(slot: int, source: Path = number_templates.SOURCE, *,
+                  previews: bool = False) -> dict[str, str]:
     team = jersey_numbers.team_ids()[slot]
     defaults = {f"uh{team:03}.iff": "home", f"ua{team:03}.iff": "away"}
     sides = dict(defaults)
+    if previews:
+        sides.update({f"sel{asset}": side for asset, side in defaults.items()})
     with source.open("rb") as stream:
         for copy in uniform_slot_copies.rules(stream):
-            if copy.slot != slot or copy.destination.startswith("sel"):
+            if copy.slot != slot or (copy.destination.startswith("sel") and not previews):
                 continue
-            if copy.donor not in defaults:
+            donor = copy.donor.removeprefix("sel")
+            if donor not in defaults:
                 raise ValueError(f"{copy.destination}: unexpected uniform donor {copy.donor}")
-            sides[copy.destination] = defaults[copy.donor]
+            sides[copy.destination] = defaults[donor]
     return {f"{asset_hash(asset):08x}": side for asset, side in sides.items()}
 
 
@@ -337,6 +347,67 @@ def band_masters(sources: list[dict], slot: int, sides: dict[str, str]) -> list[
         if any(not row["editable"] or (row["width"], row["height"]) != (64, 64) for row in rows):
             raise ValueError(f"Slot {slot:03}: package {key} requires editable 64x64 bands")
         result.extend(rows)
+    return result
+
+
+def placeholder_masters(sources: list[dict], slot: int, game_sides: dict[str, str],
+                        sides: dict[str, str], selected: set[str], warmups: bool) -> list[dict]:
+    result = []
+    for key, side in sides.items():
+        if side not in selected:
+            continue
+        rows = [row for row in sources
+                if row["asset_hash"] == key and row["texture"] in ("unif", "short")]
+        expected = ["short", "unif"] if key in game_sides else ["unif"]
+        if sorted(row["texture"] for row in rows) != expected:
+            raise ValueError(f"Slot {slot:03}: package {key} requires {expected} for placeholders")
+        result.extend(rows)
+    if warmups:
+        packages: dict[str, list[dict]] = {}
+        for row in sources:
+            if (row["slot"] == slot and row.get("warmup", False)
+                    and row["texture"] in ("top", "slv", "pnt")):
+                packages.setdefault(row["asset_hash"], []).append(row)
+        if not packages:
+            raise ValueError(f"Slot {slot:03}: missing warmup masters")
+        for key, rows in packages.items():
+            if sorted(row["texture"] for row in rows) != ["pnt", "slv", "top"]:
+                raise ValueError(f"Slot {slot:03}: warmup package {key} requires top, slv and pnt")
+            result.extend(rows)
+    for row in result:
+        size = (256, 256) if row["texture"] in ("slv", "pnt") else (512, 256)
+        if not row["editable"] or (row["width"], row["height"]) != size:
+            raise ValueError(f"Slot {slot:03}: unsupported {row['texture']} placeholder dimensions")
+    return result
+
+
+def render_placeholders(rows: list[dict], files: dict[str, Path], sides: dict[str, str],
+                        colours: dict, logo: Path) -> dict[str, Image.Image]:
+    team = {"c1": parse_hex(colours["colorjersey1"]), "c2": parse_hex(colours["colorjersey2"]),
+            "logo": logo}
+    kinds = {"unif": "Jersey", "short": "shorts", "top": "warmup",
+             "slv": "cloth-top", "pnt": "cloth-shorts"}
+    templates = {"Jersey": "jersey_tmpl.png", "shorts": "short_tmpl.png",
+                 "warmup": "warmup_tmpl.png"}
+    rendered = {}
+    result = {}
+    for row in rows:
+        kind = kinds[row["texture"]]
+        side = sides[row["asset_hash"]].title() if row["texture"] in ("unif", "short") else "Home"
+        key = (kind, side)
+        if key not in rendered:
+            if kind.startswith("cloth"):
+                image = baseline.render_cloth(team, kind)
+            else:
+                with Image.open(baseline.TEMPLATES / templates[kind]) as template:
+                    image = baseline.render(team, side, kind, template)
+            rendered[key] = image.convert("RGBA")
+        image = rendered[key].copy()
+        with Image.open(files[row["id"]]) as source:
+            if source.size != image.size:
+                raise ValueError(f"{files[row['id']]}: placeholder source dimensions changed")
+            image.putalpha(source.convert("RGBA").getchannel("A"))
+        result[row["id"]] = image
     return result
 
 
@@ -446,6 +517,7 @@ def master(sources: list[dict], slot: int, texture: str, surface: str,
 
 
 def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Path = OUTPUT,
+             home_jersey: bool = False, away_jersey: bool = False, warmups: bool = False,
              template_path: Path = TEMPLATE, logo_dir: Path = LOGOS,
              jersey_template_path: Path = JERSEY_TEMPLATE,
              sweatshirt_template_path: Path = SWEATSHIRT_TEMPLATE,
@@ -477,7 +549,10 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
         fills[variant] = None if fill == "alpha" else parse_hex(fill)
     sources = uniforms.load_manifest(workspace)["sources"]
     sides = uniform_sides(slot)
-    sources = [{**row, "slot": slot} if row["asset_hash"] in sides else row for row in sources]
+    selected_sides = {side for side, enabled in (("home", home_jersey), ("away", away_jersey))
+                      if enabled}
+    all_sides = uniform_sides(slot, previews=True) if selected_sides else sides
+    sources = [{**row, "slot": slot} if row["asset_hash"] in all_sides else row for row in sources]
     tshirt = master(sources, slot, "tshirt", "crowd")
     crowd = master(sources, slot, "jersey", "crowd")
     sweatshirt = master(sources, slot, "sweatshirt", "crowd")
@@ -495,11 +570,13 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
     trainer = master(sources, slot, "trainer_shirt", "trainer")
     dancer = master(sources, slot, "danceteam", "cheer")
     bands = band_masters(sources, slot, sides)
+    placeholder_rows = placeholder_masters(sources, slot, sides, all_sides, selected_sides, warmups)
     crowd_rows = [tshirt, crowd, sweatshirt, varsity, sign, *generic]
     low_rows = low_crowd_masters(sources, slot)
     small_rows = small_crowd_masters(sources, slot)
-    generated_rows = [*crowd_rows, *low_rows, *small_rows, trainer, dancer, *bands]
-    files = native.scan(workspace, [*generated_rows, away, home])
+    generated_rows = [*crowd_rows, *low_rows, *small_rows, trainer, dancer, *bands, *placeholder_rows]
+    input_rows = {row["id"]: row for row in (*generated_rows, away, home)}
+    files = native.scan(workspace, list(input_rows.values()))
     tshirt_path, crowd_path = files[tshirt["id"]], files[crowd["id"]]
     sweatshirt_path = files[sweatshirt["id"]]
     for row in generated_rows:
@@ -514,6 +591,15 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
         return Path("alt") / relative if alternate else relative
 
     logo = logo_dir / f"{LOGO_ID0 + slots[slot]}.png"
+    placeholders = render_placeholders(placeholder_rows, files, all_sides, colours, logo)
+    jerseys = {}
+    for side, row in (("home", home), ("away", away)):
+        if row["id"] in placeholders:
+            jerseys[side] = placeholders[row["id"]]
+        else:
+            with Image.open(files[row["id"]]) as source:
+                jerseys[side] = source.convert("RGBA")
+    home_image, away_image = jerseys["home"], jerseys["away"]
     sheet, nickname = team_info(slots[slot])
     player, number, ppg = scorer(sheet)
     selected, coordinates = number_layouts(slot, palette)
@@ -521,14 +607,12 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
         image = render(source, template, logo, primary)
     with Image.open(sweatshirt_path) as source, Image.open(sweatshirt_template_path) as template:
         sweatshirt_result = render_sweatshirt(source, template, logo, primary)
-    with Image.open(crowd_path) as source, Image.open(jersey_template_path) as template, \
-            Image.open(files[away["id"]]) as away_image, Image.open(files[home["id"]]) as home_image:
+    with Image.open(crowd_path) as source, Image.open(jersey_template_path) as template:
         away_result = render_jersey(source, away_image, template, (255, 255, 255))
         home_result = render_jersey(source, home_image, template, primary)
     varsity_path, sign_path = files[varsity["id"]], files[sign["id"]]
     with Image.open(varsity_path) as source, Image.open(varsity_template_path) as template, \
-            Image.open(varsity_accents_path) as accents, \
-            Image.open(files[home["id"]]) as home_image, Image.open(files[away["id"]]) as away_image:
+            Image.open(varsity_accents_path) as accents:
         home_numbered = (numbered_jersey(home_image, number, fills["home"], coordinates[selected["home"]])
                         if fills["home"] is not None else home_image.convert("RGBA"))
         away_numbered = (numbered_jersey(away_image, number, fills["away"], coordinates[selected["away"]])
@@ -548,6 +632,7 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
                (destination(varsity_path, alternate=True), varsity_alt),
                (destination(sign_path), sign_result),
                (destination(sign_path, alternate=True), sign_alt)]
+    pending.extend((destination(files[token]), image) for token, image in placeholders.items())
     for index, row in enumerate(generic):
         path = files[row["id"]]
         with Image.open(path) as source:
@@ -589,6 +674,9 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
           f"into {workspace / 'uniforms'}.")
     print(f"Bands: {len(bands)} textures across {len(sides)} default/alternate packages; "
           "alternate colours follow their opposite-side ISO uniform donors.")
+    print(f"Placeholder uniforms: {len(placeholders)} textures. "
+          f"Fan jersey inputs: home {'generated' if home_jersey else 'existing'}, "
+          f"away {'generated' if away_jersey else 'existing'}.")
     print(f"Varsity number: {player}, #{number} ({ppg:g} pooled PPG; ties: lowest ProA ID).")
     print(f"Varsity number variants: home {selected['home']}, away {selected['away']}.")
     print("Choose main OR alt separately for jersey, varsity and sign; "
@@ -600,13 +688,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     for slot in range(30):
-        group.add_argument(f"--{slot:03}", dest="slot", action="store_const", const=slot,
+        flags = list(dict.fromkeys((f"--{slot}", f"--{slot:03}")))
+        group.add_argument(*flags, dest="slot", action="store_const", const=slot,
                            help=f"generate review copies for NBA roster slot {slot:03}")
+    parser.add_argument("--wh", action="store_true", help="generate all matching warmup copies")
+    parser.add_argument("--uh", action="store_true", help="generate home jerseys and shorts")
+    parser.add_argument("--ua", action="store_true", help="generate away jerseys and shorts")
+    parser.add_argument("--uh/ua", dest="jerseys", action="store_true",
+                        help="generate both home and away jerseys and shorts")
+    parser.add_argument("--all", action="store_true", help="generate jerseys, shorts and all warmups")
     args = parser.parse_args()
     try:
-        generate(args.slot)
+        generate(args.slot, home_jersey=args.uh or args.jerseys or args.all,
+                 away_jersey=args.ua or args.jerseys or args.all, warmups=args.wh or args.all)
     except (ValueError, OSError) as error:
-        parser.exit(1, f"Fan generation refused: {error}\n")
+        parser.exit(1, f"Texture generation refused: {error}\n")
 
 
 if __name__ == "__main__":

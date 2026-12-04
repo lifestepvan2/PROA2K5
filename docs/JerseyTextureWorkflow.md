@@ -7,12 +7,22 @@ Game, preview and warmup textures are independent; edit each desired master. Run
 
 ## Optional baseline generation
 
-`python scripts\create_baseline_jersey.py --dry-run` previews generation for
-identified home/away native jerseys, shorts and warmups. Remove `--dry-run` to
-write unedited masters. Manually edited masters are never overwritten, including
-when restoring backups. `--team` restricts the selection; `--restore` restores
-only files still matching this generator's last output. Templates are in
-`texture_templates`; `--fabric` exports optional editing layers there.
+Use `python scripts\generate_textures.py --19` for one roster slot. By default,
+fan merch uses existing home/away jersey artwork; no player uniform is generated.
+Add `--uh` for home jerseys/shorts, `--ua` for away jerseys/shorts, `--wh` for
+**all** warmup copies, or `--all` for all three. Newly generated jerseys become
+the fan-merch inputs in the same run; unselected sides still use live artwork.
+`--uh/ua` is a shortcut for both jersey sides, and `--019` aliases `--19`.
+
+All modes create new, copy-ready review folders under `texture_auto/textures`.
+They never write live masters, backups or previous review runs. Selected jerseys
+include gameplay/preview and opposite-side alternate copies, including hash-named
+packages. Warmups include home, away and alternate packages.
+Colours come from the selected native workspace's team palette.
+See [the native palette guide](../texture_workspace_ISO/team_palettes/README.md#per-team-texture-review-copies)
+for flags, output layout and acceptance. The old baseline command forwards to
+this same per-team entrypoint; rendering/fabric-layer helpers remain available
+in `create_baseline_jersey.py`.
 
 The sections below preserve historical lettering-format investigations; old
 standalone command examples are not the current build workflow.

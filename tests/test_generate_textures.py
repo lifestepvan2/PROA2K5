@@ -12,7 +12,7 @@ import openpyxl
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import generate_fans as fans
+import generate_textures as fans
 
 
 def test_mapping(left=78, top=134, width=16, height=28):
@@ -54,7 +54,7 @@ class GenerateFansTests(unittest.TestCase):
         uniforms = []
         for token, variant, colour, surface in (
             ("11111111", "away", "red", "game"), ("22222222", "home", "green", "game"),
-            ("33333333", "away", "yellow", "preview"),
+            ("33333333", "away", "yellow", "preview"), ("33333334", "home", "cyan", "preview"),
         ):
             path = source.with_name(f"edited_{variant}_{surface}__{token}.png")
             Image.new("RGBA", (512, 256), colour).save(path)
@@ -71,6 +71,40 @@ class GenerateFansTests(unittest.TestCase):
         low_crowd = []
         alternate_home = f"hash:{fans.asset_hash('r1h002.iff'):08x}"
         alternate_away = f"hash:{fans.asset_hash('r1a002.iff'):08x}"
+        game_sides = {f"{fans.asset_hash('uh002.iff'):08x}": "home",
+                      f"{fans.asset_hash('ua002.iff'):08x}": "away",
+                      alternate_home[5:]: "away", alternate_away[5:]: "home"}
+        all_sides = {**game_sides,
+                     f"{fans.asset_hash('seluh002.iff'):08x}": "home",
+                     f"{fans.asset_hash('selua002.iff'):08x}": "away",
+                     f"{fans.asset_hash('selr1h002.iff'):08x}": "away",
+                     f"{fans.asset_hash('selr1a002.iff'):08x}": "home"}
+        for index, asset in enumerate(("uh002.iff", "ua002.iff", alternate_home, alternate_away)):
+            for texture in ("unif", "short"):
+                if any(entry["asset"] == asset and entry["texture"] == texture for entry in uniforms):
+                    continue
+                token = f"{0x82000000 + index * 16 + (texture == 'short'):08x}"
+                Image.new("RGBA", (512, 256), (220, 0, 220, 149)).save(
+                    source.with_name(f"edited_{texture}_{index}__{token}.png"))
+                uniforms.append({**row, "id": token, "asset": asset, "texture": texture,
+                                 "surface": "unresolved", "variant": "unresolved",
+                                 "slot": None, "width": 512, "height": 256})
+        for index, name in enumerate(("selr1h002.iff", "selr1a002.iff")):
+            token = f"{0x83000000 + index:08x}"
+            Image.new("RGBA", (512, 256), (220, 0, 220, 151)).save(
+                source.with_name(f"preview_alternate_{index}__{token}.png"))
+            uniforms.append({**row, "id": token, "asset": f"hash:{fans.asset_hash(name):08x}",
+                             "texture": "unif", "surface": "unresolved", "variant": "unresolved",
+                             "slot": None, "width": 512, "height": 256})
+        for group, variant in enumerate(("home", "away", "alternate")):
+            for index, texture in enumerate(("top", "slv", "pnt")):
+                token = f"{0x84000000 + group * 16 + index:08x}"
+                size = (512, 256) if texture == "top" else (256, 256)
+                Image.new("RGBA", size, (220, 0, 220, 153 + group)).save(
+                    source.with_name(f"warmup_{texture}_{group}__{token}.png"))
+                uniforms.append({**row, "id": token, "asset": f"w{'hax'[group]}002.iff",
+                                 "texture": texture, "surface": "game", "variant": variant,
+                                 "warmup": True, "width": size[0], "height": size[1]})
         for group in range(2):
             asset = "uh002.iff" if group == 0 else alternate_home
             for index, name in enumerate(fans.LOW_NAMES):
@@ -117,11 +151,9 @@ class GenerateFansTests(unittest.TestCase):
             folder.mkdir(parents=True, exist_ok=True)
             if path.parent != folder:
                 path.rename(folder / path.name)
-        self.enterContext(patch.object(fans, "uniform_sides", return_value={
-            f"{fans.asset_hash('uh002.iff'):08x}": "home",
-            f"{fans.asset_hash('ua002.iff'):08x}": "away",
-            alternate_home[5:]: "away", alternate_away[5:]: "home",
-        }))
+        self.enterContext(patch.object(fans, "uniform_sides",
+                                      side_effect=lambda slot, **kw: all_sides if kw.get("previews")
+                                      else game_sides))
         (workspace / fans.uniforms.MANIFEST).write_text(json.dumps({
             "schema": 1, "source_sha256": fans.native.SOURCE_SHA256,
             "sources": sources,
@@ -383,6 +415,82 @@ class GenerateFansTests(unittest.TestCase):
                                            image.getpixel((28, 28))[0])
             self.assertEqual(originals, {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()})
 
+    def test_optional_placeholders_precede_merch_and_never_change_live_art(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace, output, source, _, template, logos = self.fixture(Path(directory))
+            warmup_folder = source.parent.parent / "wx002"
+            warmup_folder.rename(warmup_folder.with_name("hash_warmup"))
+            before = {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
+            home_colour, away_colour = (1, 120, 240), (240, 120, 1)
+
+            def uniform(team, side, kind, template):
+                self.assertEqual(team["c1"], (192, 40, 20))
+                self.assertEqual(team["c2"], (20, 80, 192))
+                return Image.new("RGB", (512, 256), home_colour if side == "Home" else away_colour)
+
+            with patch.object(fans, "proa_slots", return_value={29: 8}), \
+                    patch.object(fans.baseline, "render", side_effect=uniform) as render, \
+                    patch.object(fans.baseline, "render_cloth",
+                                 return_value=Image.new("RGB", (256, 256), home_colour)) as cloth, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                for home, away, warmups in ((False, False, False), (False, False, True),
+                                            (True, False, False), (False, True, False),
+                                            (True, True, True)):
+                    render.reset_mock()
+                    cloth.reset_mock()
+                    first = fans.generate(29, workspace=workspace, output_root=output,
+                                          template_path=template, logo_dir=logos,
+                                          home_jersey=home, away_jersey=away, warmups=warmups)
+                    root = self.review_directory(first)
+                    self.assertEqual(len(list(root.rglob("*.png"))),
+                                     54 + 6 * (home + away) + 9 * warmups)
+                    expected_home = home_colour if home else (0, 128, 0)
+                    expected_away = away_colour if away else (255, 0, 0)
+                    jersey = "cscrowd002_jersey_jersey__256x128__89abcdef.png"
+                    for folder, name, point, expected in (
+                        (first.parent, jersey, (96, 80), expected_away),
+                        (self.alt_directory(first), jersey, (96, 80), expected_home),
+                        (first.parent, "varsity__55555555.png", (79, 45), expected_home),
+                        (self.alt_directory(first), "varsity__55555555.png", (79, 45), expected_away),
+                    ):
+                        with Image.open(folder / name) as image:
+                            self.assertEqual(image.getpixel(point)[:3], expected)
+                    if not (home or away or warmups):
+                        render.assert_not_called()
+                        cloth.assert_not_called()
+                    if warmups:
+                        for asset in ("wh002", "wa002", "hash_warmup"):
+                            self.assertEqual(len(list((root / "slot_029_Wizards" / asset).glob("*.png"))), 3)
+                    rows = json.loads((workspace / fans.uniforms.MANIFEST).read_text())["sources"]
+                    for row in rows:
+                        if row["texture"] not in ("unif", "short", "top", "slv", "pnt"):
+                            continue
+                        live = next(workspace.rglob(f"*__{row['id']}.png"))
+                        generated = root / live.relative_to(workspace / "uniforms")
+                        if generated.exists():
+                            with Image.open(generated) as new, Image.open(live) as old:
+                                np.testing.assert_array_equal(np.asarray(new)[:, :, 3],
+                                                              np.asarray(old)[:, :, 3])
+                    self.assertEqual(before, {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()})
+
+    def test_incomplete_requested_uniform_or_warmup_refuses_before_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace, output, _, _, template, logos = self.fixture(Path(directory))
+            path = workspace / fans.uniforms.MANIFEST
+            manifest = json.loads(path.read_text())
+            with patch.object(fans, "proa_slots", return_value={29: 8}):
+                for token, options, message in (
+                    ("84000021", {"warmups": True}, "requires top, slv and pnt"),
+                    ("33333334", {"home_jersey": True}, "requires .*unif"),
+                    ("82000021", {"away_jersey": True}, "requires .*short"),
+                ):
+                    path.write_text(json.dumps({**manifest, "sources": [
+                        row for row in manifest["sources"] if row["id"] != token]}))
+                    with self.assertRaisesRegex(ValueError, message):
+                        fans.generate(29, workspace=workspace, output_root=output,
+                                      template_path=template, logo_dir=logos, **options)
+                    self.assertFalse(output.exists())
+
     def test_missing_duplicate_or_invalid_band_and_clothing_inputs_refuse_publication(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace, output, _, _, template, logos = self.fixture(Path(directory))
@@ -617,6 +725,29 @@ class GenerateFansTests(unittest.TestCase):
 
 
 class FanVarsityAndSignTests(unittest.TestCase):
+    def test_cli_flags_are_per_team_and_require_explicit_placeholder_requests(self):
+        cases = [
+            (["--19"], (False, False, False)),
+            (["--019", "--wh"], (False, False, True)),
+            (["--19", "--uh"], (True, False, False)),
+            (["--19", "--ua"], (False, True, False)),
+            (["--19", "--uh", "--ua"], (True, True, False)),
+            (["--19", "--uh/ua"], (True, True, False)),
+            (["--19", "--all"], (True, True, True)),
+        ]
+        for flags, (home, away, warmups) in cases:
+            with self.subTest(flags=flags), patch.object(sys, "argv", ["generate_textures", *flags]), \
+                    patch.object(fans, "generate") as generate:
+                fans.main()
+                generate.assert_called_once_with(19, home_jersey=home, away_jersey=away, warmups=warmups)
+        for flags in ([], ["--all"], ["--19", "--20"]):
+            with patch.object(sys, "argv", ["generate_textures", *flags]), \
+                    contextlib.redirect_stderr(io.StringIO()), patch.object(fans, "generate") as generate:
+                with self.assertRaises(SystemExit) as error:
+                    fans.main()
+                self.assertEqual(error.exception.code, 2)
+                generate.assert_not_called()
+
     def test_uniform_sides_resolve_hash_names_from_build_rules_not_manifest_variant(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "pristine.iso"
@@ -633,6 +764,9 @@ class FanVarsityAndSignTests(unittest.TestCase):
                 self.assertEqual(sides, {f"{fans.asset_hash(asset):08x}": side for asset, side in (
                     ("uh029.iff", "home"), ("ua029.iff", "away"), ("r1h029.iff", "away"),
                     ("r2a029.iff", "home"), ("ux029.iff", "home"))})
+                previews = fans.uniform_sides(13, source, previews=True)
+                self.assertEqual(previews[f"{fans.asset_hash('selr1h029.iff'):08x}"], "away")
+                self.assertEqual(previews[f"{fans.asset_hash('seluh029.iff'):08x}"], "home")
                 with patch.object(fans.uniform_slot_copies, "rules",
                                   return_value=[copy(13, "Test", "ux029.iff", "r1h029.iff")]):
                     with self.assertRaisesRegex(ValueError, "unexpected uniform donor"):
