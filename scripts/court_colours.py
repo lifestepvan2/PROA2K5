@@ -117,16 +117,27 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
                         change(offset, colours[role])
             for index in texture["material_indices"]:
                 material(index, colours[role] if tint else b"\xff\xff\xff")
-    if arena["slot"] == 16 and arena["line_masks"]:
-        if arena["asset"] != "s016.iff" or digest(source) != arena["decoded_sha256"]:
-            raise ValueError("Slot 016: line recolouring requires the verified original floor layout")
-        # Black V4-5 modulation defeats palette recolouring; neutral RGB keeps GS alpha 128.
-        for start, count in ((0x162C8, 64), (0x1A000, 2)):
+    vertex_profile = {
+        13: ("s013.iff", [
+            ("line_masks", 0x16DC8, 16, 0x9C, 0xC210),
+            # The filled halves share texture/UVs; match the adjacent half's tint.
+            ("filled_circle_masks", 0x1C7E4, 2, 0x138, 0xC1AE)]),
+        16: ("s016.iff", [
+            ("line_masks", 0x162C8, 64, 0x9C, 0xC210),
+            ("line_masks", 0x1A000, 2, 0x9C, 0xC210)]),
+    }.get(arena["slot"])
+    if vertex_profile is not None:
+        asset, entries = vertex_profile
+        spans = [span[1:] for span in entries if arena[span[0]]]
+        if spans and (arena["asset"] != asset or digest(source) != arena["decoded_sha256"]):
+            raise ValueError(f"Slot {arena['slot']:03}: court recolouring requires the verified original floor layout")
+        # Black V4-5 modulation defeats palette recolouring; keep GS alpha 128.
+        for start, count, stride, modulation in spans:
             for index in range(count):
-                offset = start + index * 0x9C
+                offset = start + index * stride
                 if source[offset:offset + 8] != struct.pack("<H", 0x8000) * 4:
-                    raise ValueError("Slot 016: unexpected line vertex colours")
-                change(offset, struct.pack("<H", 0xC210) * 4)
+                    raise ValueError(f"Slot {arena['slot']:03}: unexpected court vertex colours")
+                change(offset, struct.pack("<H", modulation) * 4)
     for part in arena["plain_paint_parts"]:
         if not roles["flatten_zone_vertices"] or "secondary" in transparent:
             continue

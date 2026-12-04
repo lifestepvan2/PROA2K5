@@ -614,6 +614,16 @@ Both parts already contain authored UVs, which are retained along with their
 vertex shading. Opaque primary settings and independent zone alpha are unchanged.
 Fresh-boot visual confirmation of these additional slot 016 changes is pending.
 
+Slot 013 applies the same guarded correction to 16 black hash-mark colour spans
+in material 12 (`lines4`), so they follow `court.lines`. Its filled free-throw
+half-circles already share descriptor `0x678` and identical UVs. The two black
+halves now use packed tint `0xC1AE`, matching their adjacent textured halves,
+rather than black `0x8000`. Existing manually edited half-circle artwork therefore
+appears on both halves without rewriting masters or changing UVs. With the stock
+mask, both halves follow the secondary paint palette with the same authored tint.
+Vertex alpha and mask antialiasing are retained; `court.mode="original"` is
+unchanged. Fresh-boot visual confirmation of these slot 013 changes is pending.
+
 The earlier 14-byte Hawks overflow is retained as evidence about full palette
 replacement, not a blocker for this approximate profile. Fresh-boot visual
 acceptance of the newly implemented production profiles remains outstanding.

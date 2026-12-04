@@ -221,8 +221,37 @@ class CourtColourTests(unittest.TestCase):
         unexpected = bytearray(before)
         unexpected[spans[-1]] = 1
         value["decoded_sha256"] = courts.digest(unexpected)
-        with self.assertRaisesRegex(ValueError, "unexpected line vertex colours"):
+        with self.assertRaisesRegex(ValueError, "unexpected court vertex colours"):
             courts.recolour(bytes(unexpected), value, CONTROL)
+
+    def test_slot_013_hashes_follow_lines_and_half_circles_match_adjacent_texture_tint(self):
+        value = arena()
+        value.update(slot=13, asset="s013.iff")
+        before = bytearray(0x1C940)
+        before[:128] = source()
+        hashes = [0x16DC8 + i * 0x9C for i in range(16)]
+        halves = [0x1C7E4, 0x1C91C]
+        for offset in hashes + halves:
+            before[offset:offset + 8] = struct.pack("<H", 0x8000) * 4
+        for offset in halves:
+            before[offset - 0x9C:offset - 0x9C + 8] = struct.pack("<H", 0xC1AE) * 4
+        before = bytes(before)
+        value["decoded_sha256"] = courts.digest(before)
+        after, _ = courts.recolour(before, value, CONTROL)
+        for offset in hashes:
+            for word, in struct.iter_unpack("<H", after[offset:offset + 8]):
+                rgb = tuple(((word >> shift) & 31) * 8 for shift in (0, 5, 10))
+                self.assertEqual(tuple(a * b // 128 for a, b in zip(after[64:67], rgb)),
+                                 tuple(bytes.fromhex("abcdef")))
+                self.assertEqual(word & 0x8000, 0x8000)
+        for offset in halves:
+            self.assertEqual(after[offset:offset + 8], before[offset - 0x9C:offset - 0x9C + 8])
+            self.assertEqual(after[offset - 0x9C:offset - 0x9C + 8],
+                             before[offset - 0x9C:offset - 0x9C + 8])
+        allowed = {i for offset in hashes + halves for i in range(offset, offset + 8)}
+        allowed |= set(range(16, 32)) | set(range(64, 67)) | set(range(72, 75)) | set(range(80, 92))
+        self.assertTrue(all(a == b or i in allowed for i, (a, b) in enumerate(zip(before, after))))
+        self.assertEqual(courts.recolour(before, value, {**CONTROL, "mode": "original"})[0], before)
 
     def test_alpha_is_refused_for_unverified_arenas_and_mismatched_assets(self):
         for field in ("primary", "secondary"):
