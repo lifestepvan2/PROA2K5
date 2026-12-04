@@ -600,6 +600,20 @@ Raptors' shared floor/paint materials share this intentional opacity change.
 Hawks' reduced profile continues preserving its original vertex/material alpha.
 Wood/reflection/light passes can still prevent exact screen-colour equality.
 
+Slot 016 additionally neutralizes the black RGB modulation in 66 verified VIF
+`V4-5` colour spans (264 vertices): the free-throw arc in material 8 (`lines4`)
+and two line batches in the paint mesh using material 5 (`lines2`). Palette
+replacement alone cannot recolour black vertices. GS vertex alpha stays 128;
+positions, UVs and mask antialiasing are unchanged. The source fingerprint and
+original packed colours are checked before these fixed-span edits.
+
+For slot 016, `court.primary="alpha"` now binds **both** outer floor parts to
+hardwood material 14: decoded material references `0x1A6D0` (12 to 14) and
+`0x1A6E8` (13 to 14). The second part includes the remaining baseline apron.
+Both parts already contain authored UVs, which are retained along with their
+vertex shading. Opaque primary settings and independent zone alpha are unchanged.
+Fresh-boot visual confirmation of these additional slot 016 changes is pending.
+
 The earlier 14-byte Hawks overflow is retained as evidence about full palette
 replacement, not a blocker for this approximate profile. Fresh-boot visual
 acceptance of the newly implemented production profiles remains outstanding.

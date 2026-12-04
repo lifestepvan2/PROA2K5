@@ -157,15 +157,17 @@ class CourtColourTests(unittest.TestCase):
         before[0x300:0x308] = bytes([7] * 8)
         struct.pack_into("<I", before, 0x1050, 0x6C014025)
         struct.pack_into("<I", before, 0x1A6D0, 12)
+        struct.pack_into("<I", before, 0x1A6E8, 13)
         before = bytes(before)
         value["decoded_sha256"] = courts.digest(before)
         primary, _ = courts.recolour(before, value, {**CONTROL, "primary": "alpha"})
         self.assertEqual(struct.unpack_from("<I", primary, 0x1A6D0)[0], 14)
+        self.assertEqual(struct.unpack_from("<I", primary, 0x1A6E8)[0], 14)
         self.assertEqual(primary[0x230:0x234], before[0x230:0x234])
         self.assertEqual(primary[0x22c:0x230], bytes.fromhex("987654ff"))
         both, _ = courts.recolour(before, value, {**CONTROL, "primary": "alpha", "secondary": "alpha"})
         changed = {i for i, (a, b) in enumerate(zip(before, both)) if a != b}
-        self.assertEqual(changed, {0x1A6D0, 0x22f})
+        self.assertEqual(changed, {0x1A6D0, 0x1A6E8, 0x22f})
         self.assertEqual(both[0x1050:0x1054], before[0x1050:0x1054])
         result, _ = courts.recolour(before, value, {**CONTROL, "secondary": "alpha"})
         self.assertEqual(result[0x22c:0x230], before[0x22c:0x22f] + b"\0")
@@ -180,10 +182,47 @@ class CourtColourTests(unittest.TestCase):
         value["decoded_sha256"] = courts.digest(unexpected)
         with self.assertRaisesRegex(ValueError, "Slot 016: unexpected apron material"):
             courts.recolour(bytes(unexpected), value, {**CONTROL, "primary": "alpha"})
+        unexpected = bytearray(before)
+        struct.pack_into("<I", unexpected, 0x1A6E8, 12)
+        value["decoded_sha256"] = courts.digest(unexpected)
+        with self.assertRaisesRegex(ValueError, "Slot 016: unexpected apron material"):
+            courts.recolour(bytes(unexpected), value, {**CONTROL, "primary": "alpha"})
         value["decoded_sha256"] = courts.digest(before)
         value["shared_floor_paint_material_indices"] = [11]
         with self.assertRaisesRegex(ValueError, "verified original floor layout"):
             courts.recolour(before, value, {**CONTROL, "secondary": "alpha"})
+
+    def test_slot_016_black_line_vertices_use_selected_colour_without_changing_alpha(self):
+        value = arena()
+        value.update(slot=16, asset="s016.iff")
+        before = bytearray(0x1A100)
+        before[:128] = source()
+        spans = [0x162C8 + 0x9C * i for i in range(64)] + [0x1A000, 0x1A09C]
+        for offset in spans:
+            before[offset:offset + 8] = struct.pack("<H", 0x8000) * 4
+        before = bytes(before)
+        value["decoded_sha256"] = courts.digest(before)
+        after, _ = courts.recolour(before, value, CONTROL)
+        for offset in spans:
+            for word, in struct.iter_unpack("<H", after[offset:offset + 8]):
+                rgb = tuple(((word >> shift) & 31) * 8 for shift in (0, 5, 10))
+                self.assertEqual(tuple(a * b // 128 for a, b in zip(after[64:67], rgb)),
+                                 tuple(bytes.fromhex("abcdef")))
+                self.assertEqual(word & 0x8000, 0x8000)
+        without_lines = copy.deepcopy(value)
+        without_lines["line_masks"] = []
+        otherwise, _ = courts.recolour(before, without_lines, CONTROL)
+        allowed = {i for offset in spans for i in range(offset, offset + 8)}
+        allowed |= set(range(16, 19)) | set(range(64, 67))
+        self.assertTrue(all(a == b or i in allowed for i, (a, b) in enumerate(zip(after, otherwise))))
+        self.assertEqual(courts.recolour(before, value, {**CONTROL, "mode": "original"})[0], before)
+        with self.assertRaisesRegex(ValueError, "verified original floor layout"):
+            courts.recolour(before + b"x", value, CONTROL)
+        unexpected = bytearray(before)
+        unexpected[spans[-1]] = 1
+        value["decoded_sha256"] = courts.digest(unexpected)
+        with self.assertRaisesRegex(ValueError, "unexpected line vertex colours"):
+            courts.recolour(bytes(unexpected), value, CONTROL)
 
     def test_alpha_is_refused_for_unverified_arenas_and_mismatched_assets(self):
         for field in ("primary", "secondary"):

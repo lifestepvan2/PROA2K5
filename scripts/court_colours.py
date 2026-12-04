@@ -55,9 +55,10 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
     transparent = {field for field in ("primary", "secondary") if controls[field] == "alpha"}
     alpha_profiles = {
         16: {"asset": "s016.iff", "primary": [12], "secondary": [11],
-             "supported": {"primary", "secondary"}, "apron": (0x1A6D0, 12, 14)},
+             "supported": {"primary", "secondary"},
+             "aprons": [(0x1A6D0, 12, 14), (0x1A6E8, 13, 14)]},
         18: {"asset": "s018.iff", "primary": [0], "secondary": [17],
-             "supported": {"primary", "secondary"}, "apron": (0x1050, 0, 2)},
+             "supported": {"primary", "secondary"}, "aprons": [(0x1050, 0, 2)]},
     }
     alpha_profile = alpha_profiles.get(arena["slot"])
     if transparent and (alpha_profile is None or arena["asset"] != alpha_profile["asset"]
@@ -97,10 +98,10 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
                 material(index, colours[role])
     if "primary" in transparent:
         # The apron is a base, not an overlay; use this arena's hardwood material.
-        offset, expected, hardwood = alpha_profile["apron"]
-        if struct.unpack_from("<I", source, offset)[0] != expected:
-            raise ValueError(f"Slot {arena['slot']:03}: unexpected apron material")
-        change(offset, struct.pack("<I", hardwood))
+        for offset, expected, hardwood in alpha_profile["aprons"]:
+            if struct.unpack_from("<I", source, offset)[0] != expected:
+                raise ValueError(f"Slot {arena['slot']:03}: unexpected apron material")
+            change(offset, struct.pack("<I", hardwood))
     if "secondary" in transparent:
         change(arena["materials"][alpha_profile["secondary"][0]]["rgba_offset"] + 3, b"\0")
     masks = arena["line_masks"] + arena["filled_circle_masks"]
@@ -116,6 +117,16 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
                         change(offset, colours[role])
             for index in texture["material_indices"]:
                 material(index, colours[role] if tint else b"\xff\xff\xff")
+    if arena["slot"] == 16 and arena["line_masks"]:
+        if arena["asset"] != "s016.iff" or digest(source) != arena["decoded_sha256"]:
+            raise ValueError("Slot 016: line recolouring requires the verified original floor layout")
+        # Black V4-5 modulation defeats palette recolouring; neutral RGB keeps GS alpha 128.
+        for start, count in ((0x162C8, 64), (0x1A000, 2)):
+            for index in range(count):
+                offset = start + index * 0x9C
+                if source[offset:offset + 8] != struct.pack("<H", 0x8000) * 4:
+                    raise ValueError("Slot 016: unexpected line vertex colours")
+                change(offset, struct.pack("<H", 0xC210) * 4)
     for part in arena["plain_paint_parts"]:
         if not roles["flatten_zone_vertices"] or "secondary" in transparent:
             continue
