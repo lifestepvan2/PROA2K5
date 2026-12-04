@@ -1,61 +1,63 @@
 {
   "schema": 1,
   "team": {
-    "colorjersey1": "#ff6926",
-    "colorjersey2": "#ff6926",
-    "colorui1": "#ff6926",
-    "colorui2": "#ff6926"
+    "colorprimary": "#ec7404",
+    "colorsecondary": "#ec7404",
+    "colorjersey1": "#ec7404",
+    "colorjersey2": "#222222",
+    "colorui1": "#ec7404",
+    "colorui2": "#ec7404"
   },
   "uniforms": {
     "alt": {
       "names": {
-        "mode": "palette",
-        "fill": "#FFFFFF",
+        "mode": "monochrome",
+        "fill": "#eeeeee",
         "outline1": "#FFFFFF",
         "outline2": "#F9F9F9"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#FFFFFF",
-        "outline1": "#000000",
-        "outline2": "#D4DADD"
+        "mode": "recolour",
+        "fill": "#eeeeee",
+        "outline1": "alpha",
+        "outline2": "alpha"
       }
     },
     "away": {
       "names": {
-        "mode": "palette",
-        "fill": "#FFFFFF",
-        "outline1": "#FFFFFF",
-        "outline2": "#F9F9F9"
+        "mode": "monochrome",
+        "fill": "#ec7404",
+        "outline1": "#ec7404",
+        "outline2": "#ec7404"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#E6E6E6",
-        "outline1": "#040404",
-        "outline2": "#FCFCFC"
+        "mode": "recolour",
+        "fill": "#ec7404",
+        "outline1": "alpha",
+        "outline2": "alpha"
       },
       "number_variant": 4
     },
     "home": {
       "names": {
-        "mode": "palette",
-        "fill": "#5F1F81",
+        "mode": "monochrome",
+        "fill": "#eeeeee",
         "outline1": "#9673B0",
         "outline2": "#F7F7F7"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#560C6E",
-        "outline1": "#000000",
-        "outline2": "#D8D8D8"
+        "mode": "recolour",
+        "fill": "#eeeeee",
+        "outline1": "alpha",
+        "outline2": "alpha"
       },
       "number_variant": 4
     }
   },
   "court": {
-    "mode": "original",
-    "primary": "#4100B5",
-    "secondary": "#523E7E",
-    "lines": "#FFFFFF"
+    "mode": "recolour",
+    "primary": "#ec7404",
+    "secondary": "#ec7404",
+    "lines": "#EEEEEE"
   }
 }

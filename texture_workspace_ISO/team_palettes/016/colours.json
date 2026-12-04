@@ -27,13 +27,13 @@
     "home": {
       "names": {
         "mode": "monochrome",
-        "fill": "#EDEDED",
+        "fill": "#111111",
         "outline1": "#296AAF",
         "outline2": "#F7F7F8"
       },
       "numbers": {
         "mode": "monochrome",
-        "fill": "#EDEDED",
+        "fill": "#111111",
         "outline1": "#000000",
         "outline2": "#F6F6F6"
       },
