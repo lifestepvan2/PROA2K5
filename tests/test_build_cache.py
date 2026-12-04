@@ -12,7 +12,7 @@ import openpyxl
 from openpyxl.styles import Font
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_cache import BuildCache, file_hash, workbook_hash
+from build_cache import BuildCache, code_hashes, file_hash, workbook_hash
 from test_team_palettes import config
 
 
@@ -67,6 +67,44 @@ class BuildCacheTests(unittest.TestCase):
             cache.run_stage("roster", lambda: self.inputs, action, self.artifacts)
             self.stage(cache)
         self.assertEqual(self.calls, 1)
+
+    def test_preparation_ignores_iso_only_court_imports_but_tracks_shared_dependencies(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        for name, source in {
+            "build_roster.py": "from team_palettes import team_colours\n",
+            "team_palettes.py": (
+                "from lettering_colours import parse_hex\n"
+                "def defaults():\n    from court_colours import default_controls\n"),
+            "court_colours.py": "from court_geometry import recolour\n",
+            "court_geometry.py": "def recolour():\n    return 'old court'\n",
+            "lettering_colours.py": "def parse_hex():\n    return 'old parser'\n",
+        }.items():
+            (scripts / name).write_text(source)
+
+        def stage(cache):
+            return cache.run_stage(
+                "roster", lambda: {"fixed": {"code": code_hashes(self.root, ("build_roster.py",))}},
+                self.action, self.artifacts)
+
+        with self.cache() as cache:
+            stage(cache)
+            for name in ("court_colours.py", "court_geometry.py"):
+                with (scripts / name).open("a") as file:
+                    file.write("\nUPDATED = True\n")
+                stage(cache)
+                self.assertEqual(self.calls, 1)
+            (scripts / "lettering_colours.py").write_text("def parse_hex():\n    return 'new parser'\n")
+            stage(cache)
+            self.assertEqual(self.calls, 2)
+            with (scripts / "build_roster.py").open("a") as file:
+                file.write("from face_helpers import match\n")
+            (scripts / "face_helpers.py").write_text("def match():\n    return 'old match'\n")
+            stage(cache)
+            self.assertEqual(self.calls, 3)
+            (scripts / "face_helpers.py").write_text("def match():\n    return 'new match'\n")
+            stage(cache)
+            self.assertEqual(self.calls, 4)
 
     def test_failed_refresh_invalidates_previous_cache_entry(self):
         with self.cache() as cache:

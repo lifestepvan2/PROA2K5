@@ -77,6 +77,8 @@ def tree_hashes(path: Path, pattern: str) -> dict:
 
 def code_hashes(root: Path, names: tuple[str, ...]) -> dict:
     pending = [root / "scripts" / name for name in names]
+    # Palette export helpers import court patching, but cached preparation never runs it.
+    assembly_only = {root / "scripts" / "court_colours.py"}
     seen = {}
     while pending:
         path = pending.pop()
@@ -99,7 +101,7 @@ def code_hashes(root: Path, names: tuple[str, ...]) -> dict:
                 candidate = base.joinpath(*parts).with_suffix(".py")
                 package = base.joinpath(*parts) / "__init__.py"
                 for dependency in (candidate, package):
-                    if dependency.is_file():
+                    if dependency.is_file() and dependency not in assembly_only:
                         pending.append(dependency)
     seen[root / "build.py"] = file_hash(root / "build.py", optional=True)
     return {str(path.relative_to(root)): fingerprint for path, fingerprint in seen.items()}

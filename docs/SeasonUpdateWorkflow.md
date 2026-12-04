@@ -45,7 +45,11 @@ timestamps. Workbook fingerprints include values, formulas and their cached
 results, but ignore cosmetic formatting. Changed roster inputs, overrides,
 headshots, face mappings, skin plans, relevant Python code or dependency
 versions refresh affected stages. Missing or modified generated outputs also
-refresh them. Generated portraits and skin masters retain their existing
+refresh them. Court-patching code is excluded from preparation dependencies,
+even when imported through palette export/migration helpers: court patching runs
+only during uncached ISO assembly. Shared preparation dependencies remain tracked
+transitively, and changes to preparation/cache code itself still require a refresh.
+Generated portraits and skin masters retain their existing
 regeneration/backup rules; this does not make manual edits to those controlled
 masters permanent. Manual jerseys remain untouched.
 
