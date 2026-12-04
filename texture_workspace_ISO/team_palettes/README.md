@@ -214,9 +214,37 @@ falls back to another colour. The JSON must also contain home and away
 
 Each invocation creates a new `texture_auto/fans/slot_020_<unique>/` folder
 outside the live workspace. PNGs have the current target masters' filenames,
-including their native IDs. Review them, then manually copy/move accepted files to the destination
-printed by the script and confirm replacement only if satisfied. Rerunning never
-overwrites earlier review copies or live edits. The output folder is Git-ignored.
+including their native IDs. Its main tree mirrors the contents of the live
+`uniforms/` folder, and optional crowd choices sit beside it in `alt/`:
+
+```text
+<new review folder>/
+  alt/
+    slot_013_Kings/
+      cscrowd013/       optional jersey, varsity and sign alternatives
+  slot_013_Kings/
+    uh013/             home-package crowd, cheerteam/bboy and bands
+    ua013/             away-package crowd, cheerteam/bboy and bands
+    hash_aa961e08/      unnamed selectable alternate package
+    ...                every other matching selectable alternate
+    cscrowd013/
+    cstrainer013/
+    csch013/
+```
+
+The slot-013 names illustrate the structure; every run uses its selected slot's
+actual live paths. After review, merge the main `slot_*` folders into
+[`uniforms/`](../uniforms), confirming replacement only if satisfied. All generated
+clothing for a team can be accepted in one folder merge. To choose an optional
+crowd version, replace its corresponding main file with the file under `alt/`
+first, or merge only those accepted alternative files afterwards. Do **not**
+copy the `alt` directory itself into the workspace: that would duplicate native
+IDs. There is no separate `_low_res/` tree.
+
+Renamed or moved masters are resolved by native ID and retain their current
+paths within `uniforms/`; generated destinations outside that tree are refused.
+Rerunning never overwrites earlier review copies or live edits. The output
+folder is Git-ignored.
 
 The generator reuses the logo-free grayscale
 [`fan1_tmpl.png`](../../texture_templates/fan1_tmpl.png) for cloth wrinkles,
@@ -245,7 +273,7 @@ colours. Variants are discovered from the manifest, not guessed from filenames;
 an empty or odd-sized set is rejected rather than silently breaking the equal split.
 
 The same run also generates the crowd `jersey` atlas from the team's current
-**gameplay away** `unif` master over a white T-shirt. `_alt/` contains the
+**gameplay away** `unif` master over a white T-shirt. `alt/` contains the
 alternative using the **gameplay home** master over `colorprimary`. Both alternatives
 keep the final crowd master's filename, so copying either one needs no rename.
 Choose **one**, not both, for the live crowd jersey.
@@ -268,7 +296,7 @@ The `varsity` jacket has two versions:
 
 - Main: `colorprimary` jacket, `colorsecondary` ribbing/accents, gameplay **home**
   jersey visible through the opening.
-- `_alt/`: dark grey (`#303030`) jacket, `colorprimary` accents, gameplay **away**
+- `alt/`: dark grey (`#303030`) jacket, `colorprimary` accents, gameplay **away**
   jersey underneath.
 
 Both carry the team chest logo and the jersey number of that team's highest
@@ -281,7 +309,7 @@ script prints the chosen player, number and PPG. Missing/invalid PPG or an inval
 selected number is an error, not a random-player fallback.
 
 Numbers use a portable, resizable Pillow built-in font, made monochrome with
-`uniforms.home.numbers.fill` for main and `uniforms.away.numbers.fill` for `_alt`.
+`uniforms.home.numbers.fill` for main and `uniforms.away.numbers.fill` for `alt`.
 No outlines, preview atlases or cached lettering colours are used. This requires
 Pillow 10.1+ with FreeType, as supplied by current Pillow wheels.
 
@@ -305,7 +333,7 @@ opening receives the registered player-jersey front and added number; sponsor
 art is naturally cropped by the jacket. The templates are fixed assets, never
 regenerated from live artwork.
 
-The `crowdsign` atlas is primary-colour with the centred team logo. Its `_alt/`
+The `crowdsign` atlas is primary-colour with the centred team logo. Its `alt/`
 version instead has two large, fitted lines:
 
 ```text
@@ -349,23 +377,61 @@ using their current artwork for folds and alpha. Cheerteam skin panels at the
 top (x=16..24 and 40..48, y=0..15) stay pixel-identical. Bboy shoe panels in
 the bottom corners (x=0..11 and 48..63, y=30..63) stay pixel-identical.
 
-Low-resolution outputs under `_low_res/` mirror their paths relative to the
-live workspace, e.g. `_low_res/uniforms/slot_020_Pacers/uh020/`. This retains every
-current native filename/ID even after masters have been renamed or moved, without
-conflating different destinations that happen to have the same folder name.
-The script prints each review-folder-to-live-folder destination. Manually copy
-accepted contents into those destinations; do not move `_low_res` itself into
-the live workspace or retain duplicate IDs. Each package must have exactly one
-editable 128x128 master of all thirteen variants; incomplete sets are errors.
+These outputs live directly in their matching package folders in the main
+review tree. Each crowd package must have exactly one editable 128x128 master
+of all thirteen variants; incomplete sets are errors.
 
-Each standard team run produces eleven main PNGs plus three alternatives
-in `_alt/`, **plus thirteen low-resolution PNGs per matching crowd package
-and every matching cheerteam/bboy texture**.
-Slot 020 has two packages with both small textures, so its run produces forty-four PNGs total.
-Choose main **or** `_alt` independently for
-the crowd jersey, varsity and sign; each alternative keeps its final target
-filename. All required inputs are validated/rendered before a review folder is
-created, so input errors cannot publish a partial set.
+#### Trainer and cutscene cheerleader clothing
+
+The 128x128 `trainer_shirt` uses `colorprimary` fabric and the assigned club logo
+on its chest. The fixed, logo-free
+[`fan_trainer_tmpl.png`](../../texture_templates/fan_trainer_tmpl.png) retains
+the polo's collar, buttons, folds and sleeve stripes. It was derived from the
+pristine `cstrainer021.iff` shirt (native ID `50943b46`), patching the tiny NBA
+badge with neighbouring fabric before grayscale conversion. No live shirt is
+used as the fabric reference; the target's alpha is preserved.
+
+The 64x64 `danceteam` in the team's `csch` package receives the same primary-colour
+garment treatment as `cheerteam`, including its lower-left clothing panel.
+Both upper skin panels and the complete original alpha channel are preserved.
+This additional cutscene texture is separate from the `cheerteam` copies in the
+uniform packages.
+
+#### Logo-free socks/wristbands and alternate ownership
+
+Every `band0` and `band1` in the default home/away packages and **all selectable
+alternate game packages** is generated:
+
+- Default home uses `team.colorjersey1`; default away uses `team.colorjersey2`.
+- Alternates use the colour of their ISO build donor: a home-side alternate
+  inherits the away colour, and an away-side alternate inherits the home colour.
+  The native selection table also determines the donor for `ux` packages.
+
+Ownership and side come from the same
+[`uniform_slot_copies.py`](../../scripts/uniform_slot_copies.py) rules as the
+build, matched to manifest asset hashes. Thus unnamed `hash_*` packages are
+included without relying on filename guesses or the manifest's `unresolved`
+variant. The same verified ownership includes their crowd/cheerteam/bboy copies,
+even when the manifest's inferred slot is absent.
+
+The fixed [`fan_band_tmpl.png`](../../texture_templates/fan_band_tmpl.png) comes
+from the pristine white `uh021.iff/band0` (native ID `cea7dc3c`). Its logo-free
+left half is mirrored into the right half, retaining the fine wavy weave without
+the NBA badge, old team colours or tricolour stripes. Normal-blend shading keeps
+folds visible on dark and light colours. Each output preserves its own target
+alpha and native filename. Both bands are required at editable 64x64 in each
+selected package; missing, duplicate or unsupported masters are errors.
+
+Band inheritance in the ISO build is unchanged: accepted generated bands patch
+each package directly, with colours already following the build's donor rules.
+
+Each run produces eleven main crowd PNGs, three optional alternatives in `alt/`,
+one trainer shirt, one cutscene cheerleader atlas, and all matching low-resolution
+crowd, cheerteam/bboy and band textures. Counts depend on the team's alternate
+packages. Choose main **or** `alt` independently for the crowd jersey, varsity
+and sign; each alternative keeps its final target filename.
+All required inputs are validated/rendered before a review folder is created,
+so input errors cannot publish a partial set.
 There is **no integration into builds, exports or texture propagation**.
 
 ### Existing palette/ISO commands

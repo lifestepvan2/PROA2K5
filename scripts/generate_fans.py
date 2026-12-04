@@ -4,17 +4,20 @@
 
 Requires team.colorprimary and colorsecondary in the selected native team palette. Each invocation
 writes a new folder under texture_auto/fans, using the live masters' filenames.
-The crowd jersey uses the away uniform over white; _alt uses home over primary.
+The crowd jersey uses the away uniform over white; alt uses home over primary.
 Sweatshirts use primary fabric. Generic shirts retain their art, with team-logo
 caps alternating between primary and dark grey in alphabetical variant order.
-Varsity uses primary/secondary over home; _alt uses dark grey/primary over away.
+Varsity uses primary/secondary over home; alt uses dark grey/primary over away.
 Its pooled-PPG leader's number uses each uniform's numbers.fill, without outlines.
 An alpha fill omits that number.
 Number placement follows the configured native number variant and UV adjustments.
-Signs use primary with a logo, or _alt with contrasting text and team nickname.
+Signs use primary with a logo, or alt with contrasting text and team nickname.
 Low-resolution 3dcrowd variants use fixed pristine slot-020 references in every
-matching package. Cheerteam/bboy retain live skin/shoes; _low_res contains
-copies grouped by live destination folder.
+matching package. Cheerteam/danceteam retain live skin; bboy retains live shoes.
+Trainer shirts use primary fabric and the club badge. Logo-free bands use
+colorjersey1 for home and colorjersey2 for away, following the ISO build's
+opposite-side donors for every selectable alternate, including hash-named assets.
+Outputs mirror the live uniforms tree, with optional choices in a sibling alt tree.
 """
 import argparse
 import csv
@@ -33,6 +36,8 @@ import player_database
 import team_palettes
 import texture_iso_workspace as native
 import uniform_iso_workspace as uniforms
+import uniform_slot_copies
+from inventory_lettering_iso import asset_hash
 from lettering_colours import parse_hex
 from propagate_logos import LOGOS, LOGO_ID0, full_logo
 from player_texture_iso import read_archive, read_asset
@@ -43,6 +48,8 @@ JERSEY_TEMPLATE = native.ROOT / "texture_templates" / "fan_jersey_undershirt.png
 SWEATSHIRT_TEMPLATE = native.ROOT / "texture_templates" / "fan_sweatshirt_tmpl.png"
 VARSITY_TEMPLATE = native.ROOT / "texture_templates" / "fan_varsity_tmpl.png"
 VARSITY_ACCENTS = native.ROOT / "texture_templates" / "fan_varsity_accents.png"
+TRAINER_TEMPLATE = native.ROOT / "texture_templates" / "fan_trainer_tmpl.png"
+BAND_TEMPLATE = native.ROOT / "texture_templates" / "fan_band_tmpl.png"
 LOW_REFERENCE = native.ROOT / "texture_templates" / "reference" / "fans_3dcrowd"
 LOW_NAMES = tuple(f"3dcrowd{index:02}" for index in range(13))
 OUTPUT = native.ROOT / "texture_auto" / "fans"
@@ -56,6 +63,7 @@ JERSEY_PANELS = ((0, 166, 76, 26), (166, 256, 128, 60),
                  (256, 422, 31, 9), (422, 512, 128, 60))
 VARSITY_OPENING = (67, 22, 89, 99)
 VARSITY_LOGO = (96, 33, 125, 54)
+TRAINER_LOGO = (38, 67, 48, 78)
 
 
 def team_info(index: int, path: Path = native.ROOT / "data" / "proa_teams.csv") -> tuple[str, str]:
@@ -272,16 +280,63 @@ def render_low_crowd(source: Image.Image, index: int, logo: Path,
 
 def render_small_crowd(source: Image.Image, texture: str,
                        primary: tuple[int, int, int]) -> Image.Image:
-    if source.size != (64, 64) or texture not in ("cheerteam", "bboy"):
-        raise ValueError("Small crowd requires a 64x64 cheerteam or bboy atlas")
+    if source.size != (64, 64) or texture not in ("cheerteam", "danceteam", "bboy"):
+        raise ValueError("Small crowd requires a 64x64 cheerteam, danceteam or bboy atlas")
     mask = np.ones((64, 64), dtype=np.uint8) * 255
-    boxes = ((16, 0, 25, 16), (40, 0, 49, 16)) if texture == "cheerteam" else (
+    boxes = ((16, 0, 25, 16), (40, 0, 49, 16)) if texture != "bboy" else (
         (0, 30, 12, 64), (48, 30, 64, 64))
     for left, top, right, bottom in boxes:
         mask[top:bottom, left:right] = 0
     result = source.convert("RGBA")
     result.paste(shaded_cloth(source, primary, mask > 0), (0, 0), Image.fromarray(mask))
     result.putalpha(source.convert("RGBA").getchannel("A"))
+    return result
+
+
+def render_trainer(source: Image.Image, template: Image.Image, logo: Path,
+                   primary: tuple[int, int, int]) -> Image.Image:
+    if source.size != (128, 128) or template.size != (128, 128):
+        raise ValueError("Trainer shirt and fabric template must both be 128x128")
+    result = shaded_cloth(template, primary)
+    left, top, right, bottom = TRAINER_LOGO
+    result.alpha_composite(full_logo(logo, (right - left, bottom - top)), (left, top))
+    result.putalpha(source.convert("RGBA").getchannel("A"))
+    return result
+
+
+def render_band(source: Image.Image, template: Image.Image,
+                colour: tuple[int, int, int]) -> Image.Image:
+    if source.size != (64, 64) or template.size != (64, 64):
+        raise ValueError("Band atlas and fabric template must both be 64x64")
+    result = shaded_cloth(template, colour)
+    result.putalpha(source.convert("RGBA").getchannel("A"))
+    return result
+
+
+def uniform_sides(slot: int, source: Path = number_templates.SOURCE) -> dict[str, str]:
+    team = jersey_numbers.team_ids()[slot]
+    defaults = {f"uh{team:03}.iff": "home", f"ua{team:03}.iff": "away"}
+    sides = dict(defaults)
+    with source.open("rb") as stream:
+        for copy in uniform_slot_copies.rules(stream):
+            if copy.slot != slot or copy.destination.startswith("sel"):
+                continue
+            if copy.donor not in defaults:
+                raise ValueError(f"{copy.destination}: unexpected uniform donor {copy.donor}")
+            sides[copy.destination] = defaults[copy.donor]
+    return {f"{asset_hash(asset):08x}": side for asset, side in sides.items()}
+
+
+def band_masters(sources: list[dict], slot: int, sides: dict[str, str]) -> list[dict]:
+    result = []
+    for key in sides:
+        rows = [row for row in sources
+                if row["asset_hash"] == key and row["texture"] in ("band0", "band1")]
+        if sorted(row["texture"] for row in rows) != ["band0", "band1"]:
+            raise ValueError(f"Slot {slot:03}: package {key} requires exactly one band0 and band1")
+        if any(not row["editable"] or (row["width"], row["height"]) != (64, 64) for row in rows):
+            raise ValueError(f"Slot {slot:03}: package {key} requires editable 64x64 bands")
+        result.extend(rows)
     return result
 
 
@@ -383,8 +438,8 @@ def master(sources: list[dict], slot: int, texture: str, surface: str,
     label = " ".join(part for part in (surface, variant, texture) if part)
     if len(rows) != 1 or not rows[0]["editable"]:
         raise ValueError(f"Slot {slot:03}: expected exactly one editable {label} master")
-    expected = (128, 128) if surface == "crowd" and texture == "crowdsign" else (
-        SIZE if surface == "crowd" else (512, 256))
+    expected = {"trainer_shirt": (128, 128), "danceteam": (64, 64),
+                "crowdsign": (128, 128)}.get(texture, SIZE if surface == "crowd" else (512, 256))
     if (rows[0]["width"], rows[0]["height"]) != expected:
         raise ValueError(f"Slot {slot:03}: unsupported {label} dimensions")
     return rows[0]
@@ -396,6 +451,8 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
              sweatshirt_template_path: Path = SWEATSHIRT_TEMPLATE,
              varsity_template_path: Path = VARSITY_TEMPLATE,
              varsity_accents_path: Path = VARSITY_ACCENTS,
+             trainer_template_path: Path = TRAINER_TEMPLATE,
+             band_template_path: Path = BAND_TEMPLATE,
              low_reference_path: Path = LOW_REFERENCE) -> Path:
     team_palettes.relative(slot)
     native.validate_workspace(workspace)
@@ -419,6 +476,8 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
         fill = palette["uniforms"][variant]["numbers"]["fill"]
         fills[variant] = None if fill == "alpha" else parse_hex(fill)
     sources = uniforms.load_manifest(workspace)["sources"]
+    sides = uniform_sides(slot)
+    sources = [{**row, "slot": slot} if row["asset_hash"] in sides else row for row in sources]
     tshirt = master(sources, slot, "tshirt", "crowd")
     crowd = master(sources, slot, "jersey", "crowd")
     sweatshirt = master(sources, slot, "sweatshirt", "crowd")
@@ -433,16 +492,27 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
     generic = [master(sources, slot, name, "crowd") for name in generic_names]
     away = master(sources, slot, "unif", "game", "away")
     home = master(sources, slot, "unif", "game", "home")
+    trainer = master(sources, slot, "trainer_shirt", "trainer")
+    dancer = master(sources, slot, "danceteam", "cheer")
+    bands = band_masters(sources, slot, sides)
     crowd_rows = [tshirt, crowd, sweatshirt, varsity, sign, *generic]
     low_rows = low_crowd_masters(sources, slot)
     small_rows = small_crowd_masters(sources, slot)
-    files = native.scan(workspace, [*crowd_rows, *low_rows, *small_rows, away, home])
+    generated_rows = [*crowd_rows, *low_rows, *small_rows, trainer, dancer, *bands]
+    files = native.scan(workspace, [*generated_rows, away, home])
     tshirt_path, crowd_path = files[tshirt["id"]], files[crowd["id"]]
     sweatshirt_path = files[sweatshirt["id"]]
-    for row in (*crowd_rows, *low_rows, *small_rows):
+    for row in generated_rows:
         path = files[row["id"]]
         if path.suffix.lower() != ".png":
-            raise ValueError(f"Crowd master must be a PNG: {path}")
+            raise ValueError(f"Clothing master must be a PNG: {path}")
+        if not path.is_relative_to(workspace / "uniforms"):
+            raise ValueError(f"Clothing master must be inside {workspace / 'uniforms'}: {path}")
+
+    def destination(path: Path, *, alternate: bool = False) -> Path:
+        relative = path.relative_to(workspace / "uniforms")
+        return Path("alt") / relative if alternate else relative
+
     logo = logo_dir / f"{LOGO_ID0 + slots[slot]}.png"
     sheet, nickname = team_info(slots[slot])
     player, number, ppg = scorer(sheet)
@@ -470,31 +540,43 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
     with Image.open(sign_path) as source:
         sign_result = render_sign(source, logo, primary)
         sign_alt = render_sign(source, logo, primary, nickname)
-    pending = [(Path(tshirt_path.name), image), (Path(sweatshirt_path.name), sweatshirt_result),
-               (Path(crowd_path.name), away_result),
-               (Path("_alt") / crowd_path.name, home_result),
-               (Path(varsity_path.name), varsity_result),
-               (Path("_alt") / varsity_path.name, varsity_alt),
-               (Path(sign_path.name), sign_result),
-               (Path("_alt") / sign_path.name, sign_alt)]
+    pending = [(destination(tshirt_path), image),
+               (destination(sweatshirt_path), sweatshirt_result),
+               (destination(crowd_path), away_result),
+               (destination(crowd_path, alternate=True), home_result),
+               (destination(varsity_path), varsity_result),
+               (destination(varsity_path, alternate=True), varsity_alt),
+               (destination(sign_path), sign_result),
+               (destination(sign_path, alternate=True), sign_alt)]
     for index, row in enumerate(generic):
         path = files[row["id"]]
         with Image.open(path) as source:
             cap = render_cap(source, logo, primary if index % 2 == 0 else DARK_GREY)
-        pending.append((Path(path.name), cap))
+        pending.append((destination(path), cap))
     low_images = {}
     for index, name in enumerate(LOW_NAMES):
         with Image.open(low_reference_path / f"{name}.png") as source:
             low_images[name] = render_low_crowd(source, index, logo, primary, secondary)
     for row in low_rows:
         path = files[row["id"]]
-        pending.append((Path("_low_res") / path.relative_to(workspace),
-                        low_images[row["texture"]]))
-    for row in small_rows:
+        pending.append((destination(path), low_images[row["texture"]]))
+    for row in (*small_rows, dancer):
         path = files[row["id"]]
         with Image.open(path) as source:
             small = render_small_crowd(source, row["texture"], primary)
-        pending.append((Path("_low_res") / path.relative_to(workspace), small))
+        pending.append((destination(path), small))
+    trainer_path = files[trainer["id"]]
+    with Image.open(trainer_path) as source, Image.open(trainer_template_path) as template:
+        trainer_result = render_trainer(source, template, logo, primary)
+    pending.append((destination(trainer_path), trainer_result))
+    with Image.open(band_template_path) as template:
+        for row in bands:
+            path = files[row["id"]]
+            colour = parse_hex(colours["colorjersey1" if sides[row["asset_hash"]] == "home"
+                                      else "colorjersey2"])
+            with Image.open(path) as source:
+                band = render_band(source, template, colour)
+            pending.append((destination(path), band))
     output_root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix=f"slot_{slot:03}_", dir=output_root))
     for relative, image in pending:
@@ -503,15 +585,15 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
         with output.open("xb") as file:
             image.save(file, format="PNG")
         print(f"Review copy: {output}")
-    for destination in sorted({files[row["id"]].parent for row in crowd_rows}):
-        print(f"Live workspace unchanged. Crowd clothing destination: {destination}")
-    for destination in sorted({files[row["id"]].parent for row in (*low_rows, *small_rows)}):
-        print(f"Low-resolution copies: {directory / '_low_res' / destination.relative_to(workspace)} "
-              f"-> {destination} (manual acceptance only)")
+    print(f"Live workspace unchanged. After review, merge the team folders from {directory} "
+          f"into {workspace / 'uniforms'}.")
+    print(f"Bands: {len(bands)} textures across {len(sides)} default/alternate packages; "
+          "alternate colours follow their opposite-side ISO uniform donors.")
     print(f"Varsity number: {player}, #{number} ({ppg:g} pooled PPG; ties: lowest ProA ID).")
     print(f"Varsity number variants: home {selected['home']}, away {selected['away']}.")
-    print("Choose main OR _alt separately for jersey, varsity and sign; never copy both.")
-    return directory / tshirt_path.name
+    print("Choose main OR alt separately for jersey, varsity and sign; "
+          "alt mirrors the same team folders. Do not copy the alt folder itself.")
+    return directory / destination(tshirt_path)
 
 
 def main() -> None:
