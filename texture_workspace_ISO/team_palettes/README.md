@@ -48,8 +48,9 @@ uniform variants are supported. Existing lettering edits were migrated unchanged
 }
 ```
 
-Every RGB value is six hexadecimal digits, optionally prefixed by `#`. The only
-alpha option is the court exception described below. Keep all actual variants (`home`, `away`, and `alt` where
+Every RGB value is six hexadecimal digits, optionally prefixed by `#`. Lettering
+`recolour` mode and the court exceptions below also accept the literal `"alpha"`.
+Keep all actual variants (`home`, `away`, and `alt` where
 present); the abbreviated example shows only `home`.
 
 | Value | Effect |
@@ -62,7 +63,7 @@ present); the abbreviated example shows only `home`.
 | `uniforms.<variant>.names.fill` | Jersey name-letter fill |
 | `uniforms.<variant>.numbers.fill` | Jersey-number fill, shared by gameplay and team-select preview |
 | `uniforms.home.number_variant`, `uniforms.away.number_variant` | Optional integer 0..8 selecting a shared front-number location/size profile; missing means preserve the native selector |
-| `outline1`, `outline2` | Source-relative first/second outline blend colours in `outlined` mode |
+| `outline1`, `outline2` | Source-relative first/second outline blend colours in `outlined` or `recolour` mode |
 | `court.primary` | Apron / outer court colour bands; some arenas link these to paint |
 | `court.secondary` | Plain zone paint and filled-circle/key masks |
 | `court.lines` | Common thin-line colour, plus Hornets' apron stripe |
@@ -83,6 +84,34 @@ Lettering modes: `palette` reads the existing `<variant>/*.palette.png` RGB
 swatches; `monochrome` uses `fill`; `outlined` uses all three colours. Names and
 numbers are independent. The JSON stores all authoring controls, but palette mode
 still intentionally uses the editable PNGs.
+
+Use `recolour` to make any combination of fill and outlines transparent:
+
+```json
+{
+  "numbers": {
+    "mode": "recolour",
+    "fill": "#eeeeee",
+    "outline1": "alpha",
+    "outline2": "alpha"
+  }
+}
+```
+
+Each field independently accepts RGB or `"alpha"`; a transparent fill with
+coloured outlines creates hollow numbers. This also works for `names`. Unlike
+`monochrome`, removing outlines removes their coverage rather than painting them
+in the fill colour. Mixed/antialiased entries retain only the visible layers'
+colour and coverage, including smaller mip levels. Gameplay and team-select
+numbers use the same result. With RGB in all three fields, `recolour` matches
+`outlined`. Existing modes retain their original alpha and reject `"alpha"`.
+Colour roles are inferred from the pristine source, so outline assignments remain
+approximate for some fonts; refresh and inspect previews with `export`.
+The separate fan-copy generator draws no outlines and omits its number when
+`numbers.fill` is `"alpha"`.
+Standalone fixed-size builds can still refuse a colour combination that exceeds
+a compressed preview's allocation; the native archive-repacking workflow can
+resize that resource and updates its header/allocation accordingly.
 
 Court mode: `original` leaves the entire court untouched (default); `recolour`
 applies all three slots. Original-mode values are representative source colours,

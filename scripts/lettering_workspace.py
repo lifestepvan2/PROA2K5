@@ -7,8 +7,8 @@
 
 Edit <slot>/colours.json for team, court and uniform colours, or use the legacy 16x16 RGB PNG
 palettes in palette mode. Number edits target both game and preview
-sources; names are independent. Source alpha, indices, descriptors and archive sizes
-are immutable for lettering. Court edits normalize authored paint gradients.
+sources; names are independent. Indices, descriptors and mip rasters are immutable.
+Only recolour mode can remove layer alpha. Court edits normalize authored paint gradients.
 Existing edits survive export. Originals/previews stay out of Git.
 """
 import argparse
@@ -278,7 +278,10 @@ def prepare(stream: BinaryIO, workspace: Path, slots: Path, stats_year: int | No
             changed = decoded[:-1024] + palette
             offset = row["body_offset"] + row["palette_offset_in_decoded_body"]
             before, after = decoded[-1024:], palette
-        if (changed[:-1024] != decoded[:-1024] or changed[-1021::4] != decoded[-1021::4]
+        alpha_requested = (colour_report is not None and colour_report["mode"] == "recolour"
+                           and "alpha" in colour_report["settings"].values())
+        if (changed[:-1024] != decoded[:-1024] or changed[-1024:] != palette
+                or (not alpha_requested and changed[-1021::4] != decoded[-1021::4])
                 or len(changed) != len(decoded)):
             raise ValueError(f"{row['asset']}: immutable lettering data changed")
         if texture_edits is None:
@@ -293,7 +296,8 @@ def prepare(stream: BinaryIO, workspace: Path, slots: Path, stats_year: int | No
             "original_sha256": digest(before), "patched_sha256": digest(after),
             "palette_sha256": digest(palette),
             "descriptor_indices_mips_sha256": row["descriptor_indices_mips_sha256"],
-            "palette_alpha_sha256": row["palette_alpha_sha256"],
+            "original_palette_alpha_sha256": row["palette_alpha_sha256"],
+            "palette_alpha_sha256": digest(palette[3::4]),
         })
     report = {
         "schema": 1, "source_sha256": SOURCE_SHA256, "iso_size": ISO_SIZE,
@@ -403,14 +407,19 @@ def main() -> None:
                       f"{court['used']}/{court['stored']} bytes, profile {court['profile']}")
             colours = report["colour_controls"]
             if colours:
-                modes = {mode: sum(row["mode"] == mode for row in colours) for mode in ("monochrome", "outlined")}
-                print(f"Colour controls: {modes['monochrome']} monochrome, {modes['outlined']} outlined.")
-                if modes["outlined"]:
+                modes = {mode: sum(row["mode"] == mode for row in colours)
+                         for mode in ("monochrome", "outlined", "recolour")}
+                print(f"Colour controls: {modes['monochrome']} monochrome, {modes['outlined']} outlined, "
+                      f"{modes['recolour']} recolour.")
+                if modes["outlined"] or modes["recolour"]:
                     rms = max(row["model_rms_rgb"] for row in colours)
                     print(f"Generic outlined approximation: maximum source-model RGB RMS {rms:.2f}; inspect refreshed previews.")
                 clipped = sum(row["clipped_entries"] for row in colours)
                 if clipped:
                     print(f"WARNING: {clipped} palette entries clipped to RGB range; inspect refreshed previews.")
+                alpha_entries = sum(row["alpha_entries_changed"] for row in colours)
+                if alpha_entries:
+                    print(f"Transparent lettering: {alpha_entries} palette entries changed alpha.")
             if args.command == "build":
                 print(f"Verified output: {args.iso_out}\nSHA256: {report['output_sha256']}\nISO changes require a fresh boot, not F10.")
     except (OSError, ValueError, KeyError, TypeError) as error:

@@ -120,6 +120,21 @@ class GenerateFansTests(unittest.TestCase):
             self.assertEqual(rendered.getpixel((226, 24))[:3], (255, 0, 0))
             self.assertEqual(rendered.getpixel((57, 54))[:3], (15, 66, 129))
 
+    def test_transparent_fill_omits_home_varsity_number_without_changing_away(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace, output, _, palette, template, logos = self.fixture(Path(directory))
+            value = json.loads(palette.read_text())
+            value["uniforms"]["home"]["numbers"].update(mode="recolour", fill="alpha")
+            palette.write_text(json.dumps(value))
+            with patch.object(fans, "proa_slots", return_value={29: 8}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                result = fans.generate(29, workspace=workspace, output_root=output,
+                                       template_path=template, logo_dir=logos)
+            with Image.open(result.parent / "varsity__55555555.png") as home, \
+                    Image.open(result.parent / "_alt" / "varsity__55555555.png") as away:
+                self.assertFalse(np.any(np.all(np.asarray(home)[:, :, :3] == (240, 0, 240), axis=2)))
+                self.assertTrue(np.any(np.all(np.asarray(away)[:, :, :3] == (0, 240, 240), axis=2)))
+
     def test_fabric_wrinkles_shade_dark_and_light_colours(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

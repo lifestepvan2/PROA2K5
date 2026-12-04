@@ -7,7 +7,7 @@ import numpy as np
 from txtr_match import SWZ
 
 FIELDS = {"mode", "fill", "outline1", "outline2"}
-MODES = ("palette", "monochrome", "outlined")
+MODES = ("palette", "monochrome", "outlined", "recolour")
 
 
 def parse_hex(value: str) -> tuple[int, int, int]:
@@ -30,9 +30,10 @@ def validate_controls(value: object) -> dict:
         if not isinstance(settings, dict) or set(settings) != FIELDS:
             raise ValueError(f"{target}: expected mode, fill, outline1 and outline2")
         if settings["mode"] not in MODES:
-            raise ValueError(f"{target}: mode must be palette, monochrome or outlined")
+            raise ValueError(f"{target}: mode must be palette, monochrome, outlined or recolour")
         for field in ("fill", "outline1", "outline2"):
-            parse_hex(settings[field])
+            if settings["mode"] != "recolour" or settings[field] != "alpha":
+                parse_hex(settings[field])
     return value
 
 
@@ -89,22 +90,34 @@ def blend_weights(rgb: np.ndarray, bases: np.ndarray) -> np.ndarray:
 
 
 def recolour(decoded: bytes, width: int, height: int, settings: dict[str, str]) -> tuple[bytes, dict]:
-    if settings["mode"] not in ("monochrome", "outlined"):
-        raise ValueError("Recolouring requires monochrome or outlined mode")
+    if settings["mode"] not in ("monochrome", "outlined", "recolour"):
+        raise ValueError("Recolouring requires monochrome, outlined or recolour mode")
     rgba, counts, bases = source_colours(decoded, width, height)
-    desired = np.array([parse_hex(settings[field]) for field in ("fill", "outline1", "outline2")], dtype=float)
+    opaque = np.array([settings[field] != "alpha" for field in ("fill", "outline1", "outline2")])
+    desired = np.array([(0, 0, 0) if settings["mode"] == "recolour" and settings[field] == "alpha"
+                        else parse_hex(settings[field]) for field in ("fill", "outline1", "outline2")], dtype=float)
     visible = rgba[:, 3] != 0
     output = rgba.copy()
     diagnostics = {"mode": settings["mode"], "source_bases": list(map(hex_colour, bases)),
-                   "model_rms_rgb": 0.0, "clipped_entries": 0}
-    if settings["mode"] == "outlined" and np.array_equal(desired, bases):
+                   "model_rms_rgb": 0.0, "clipped_entries": 0, "alpha_entries_changed": 0}
+    if settings["mode"] != "monochrome" and opaque.all() and np.array_equal(desired, bases):
         return decoded[-1024:], diagnostics
-    if settings["mode"] == "monochrome" or (desired == desired[0]).all():
+    if settings["mode"] == "monochrome" or (opaque.all() and (desired == desired[0]).all()):
         output[visible, :3] = desired[0].astype(np.uint8)
     else:
         weights = blend_weights(rgba[:, :3].astype(float), bases)
-        # Keep source-specific shading/quantisation residuals; never fit against a previous recolour.
-        generated = np.rint(rgba[:, :3].astype(float) + weights @ (desired - bases))
+        if not opaque.all():
+            coverage = np.clip(weights @ opaque, 0, 1)
+            fallback = desired[opaque][0] if opaque.any() else np.zeros(3)
+            generated = np.tile(fallback, (len(rgba), 1))
+            # Unpremultiply only retained layers; hidden outlines must not darken edge RGB.
+            np.divide(weights @ desired, coverage[:, None], out=generated,
+                      where=coverage[:, None] > 1e-10)
+            generated = np.rint(generated)
+            output[visible, 3] = np.rint(rgba[visible, 3] * coverage[visible]).astype(np.uint8)
+        else:
+            # Keep source-specific shading/quantisation residuals; never fit against a previous recolour.
+            generated = np.rint(rgba[:, :3].astype(float) + weights @ (desired - bases))
         diagnostics["clipped_entries"] = int(np.count_nonzero(
             visible & ((generated < 0) | (generated > 255)).any(axis=1)))
         output[visible, :3] = np.clip(generated[visible], 0, 255).astype(np.uint8)
@@ -113,5 +126,6 @@ def recolour(decoded: bytes, width: int, height: int, settings: dict[str, str]) 
         diagnostics["model_rms_rgb"] = float(np.sqrt(
             np.sum(residual ** 2 * coverage[:, None]) / (3 * coverage.sum())))
     physical = np.frombuffer(decoded[-1024:], dtype=np.uint8).reshape(256, 4).copy()
-    physical[SWZ, :3] = output[:, :3]
+    diagnostics["alpha_entries_changed"] = int(np.count_nonzero(output[:, 3] != rgba[:, 3]))
+    physical[SWZ] = output
     return physical.tobytes(), diagnostics

@@ -41,8 +41,9 @@ uniform variants are supported. Existing lettering edits were migrated unchanged
 }
 ```
 
-Every RGB value is six hexadecimal digits, optionally prefixed by `#`. No alpha
-authoring is exposed. Keep all actual variants (`home`, `away`, and `alt` where
+Every RGB value is six hexadecimal digits, optionally prefixed by `#`. Lettering
+`recolour` mode also accepts the literal `"alpha"` independently for `fill`,
+`outline1` and `outline2`. Keep all actual variants (`home`, `away`, and `alt` where
 present); the abbreviated example shows only `home`.
 
 | Value | Effect |
@@ -52,7 +53,7 @@ present); the abbreviated example shows only `home`.
 | `team.colorui1`, `team.colorui2` | Two roster/UI RGB triplets; independent of cloth and lettering |
 | `uniforms.<variant>.names.fill` | Jersey name-letter fill |
 | `uniforms.<variant>.numbers.fill` | Jersey-number fill, shared by gameplay and team-select preview |
-| `outline1`, `outline2` | Source-relative first/second outline blend colours in `outlined` mode |
+| `outline1`, `outline2` | Source-relative first/second outline blend colours in `outlined` or `recolour` mode |
 | `court.primary` | Apron / outer court colour bands; some arenas link these to paint |
 | `court.secondary` | Plain zone paint and filled-circle/key masks |
 | `court.lines` | Common thin-line colour, plus Hornets' apron stripe |
@@ -61,6 +62,13 @@ Lettering modes: `palette` reads the existing `<variant>/*.palette.png` RGB
 swatches; `monochrome` uses `fill`; `outlined` uses all three colours. Names and
 numbers are independent. The JSON stores all authoring controls, but palette mode
 still intentionally uses the editable PNGs.
+
+`recolour` behaves like `outlined` with RGB colours, but any of its three fields
+may instead be `"alpha"` to remove that layer. Mixed edge/mip entries retain only
+the remaining layers' colour and coverage. A transparent fill creates hollow
+lettering; transparent outlines keep only the fill. Existing modes preserve
+alpha and reject `"alpha"`. See the [lettering workflow](../../docs/JerseyTextureWorkflow.md)
+for source-relative role limitations and preview commands.
 
 Court mode: `original` leaves the entire court untouched (default); `recolour`
 applies all three slots. Original-mode values are representative source colours,

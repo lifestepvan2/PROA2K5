@@ -147,13 +147,25 @@ For monochrome white numbers and names, use this **uniform-variant section**:
 * `palette`: use the legacy `*.palette.png` inputs instead. This is the default
   on export, preserving original appearance and existing artist edits. Missing team
   documents require export; migrate older per-uniform JSONs explicitly.
+* `recolour`: behaves like `outlined` when all three fields are RGB. Set any
+  combination of `fill`, `outline1` and `outline2` to the literal `"alpha"` to
+  remove those source-relative layers instead. For example, `"fill": "#eeeeee"`
+  with both outlines `"alpha"` keeps only the white fill; `"fill": "alpha"`
+  with coloured outlines creates hollow lettering. Mixed palette entries multiply
+  their original alpha by the retained layers' blend weight, including lower mips.
+  Their RGB is rebuilt from only those retained colours, without donor residuals,
+  to avoid dark/coloured fringes. Originally transparent entries stay untouched.
+  The same inferred-role limitations apply; no new outline geometry is invented.
+  All three fields `"alpha"` hide the entire atlas. Other modes still reject
+  `"alpha"` and preserve source alpha.
 
 Source number rasters are not identical: the inventory includes two widths and
 59 distinct full-size silhouettes across 79 uniforms. A universal palette-index
 gradient would therefore misassign colours. The generic algorithm is shared, but
 looks up each original source's relationships automatically.
 
-All three RGB fields must contain six hex digits, optionally prefixed by `#`.
+All three fields must contain six hex digits, optionally prefixed by `#`, or
+`"alpha"` in `recolour` mode only.
 Numbers and names have independent modes and colours. In colour-control modes,
 legacy palette PNGs are preserved but are not the colour input. `export` refreshes
 previews from the chosen mode; `check` and `build` derive the same palettes in memory
@@ -162,12 +174,22 @@ Outlined approximation diagnostics and RGB range-clipping counts are reported by
 preflight/build; clipping is a bounded approximation, not an archive-size workaround.
 Unchanged outlined reference colours reproduce the original palette exactly.
 Setting all three outlined colours equal produces the same result as monochrome.
+Layer-alpha changes are reported separately with original/output alpha hashes;
+indices, descriptors, mip rasters and native resource sizes remain unchanged.
 
 Validation covered black, white and green monochrome for all 237 sources (711
 source/preset combinations), with all 79 compressed preview spans fitting. A real
 colour-controls ISO build verified every source, and the generic white-fill/black-
 outlines preset also fitted all 79 preview spans. These are data/preview checks;
 broader in-emulator acceptance still remains.
+
+Layer transparency was checked for all eight keep/remove combinations across
+158 gameplay/preview number sources (1,264 cases). Of 632 compressed preview
+cases, 626 fitted the original fixed spans. The six remaining cases passed
+native composition, resized-resource readback and archive-relocation planning
+with 16 extra stored bytes each; standalone fixed-span builds still refuse
+those combinations rather than weakening verification. All slot-018 combinations
+fitted their original spans. This validates stored alpha, not in-game appearance.
 
 * Each legacy editable `*.palette.png` is a **16 x 16 RGB swatch image**, one pixel per
   logical CLUT entry (row-major). Edit at high zoom in an image editor. This avoids

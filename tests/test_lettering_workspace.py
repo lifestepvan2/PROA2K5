@@ -82,6 +82,8 @@ class WorkspaceTests(unittest.TestCase):
         patch.object(ws, "SOURCE_SHA256", ws.digest(self.initial)).start()
         patch.object(ws, "ISO_SIZE", len(self.initial)).start()
         patch.object(ws.court_colours, "prepare", return_value=([], [])).start()
+        patch.object(ws.jersey_numbers, "load_variants",
+                     return_value={i: dict(ws.jersey_numbers.IDENTITY) for i in range(9)}).start()
         ws.export(self.source, self.workspace, self.slots)
 
     def edit(self, slot=20, target="numbers"):
@@ -119,6 +121,43 @@ class WorkspaceTests(unittest.TestCase):
                 body = ws.decode(body, row["decoded_size"])[0]
             self.assertEqual(body[-1024:], bytes((18, 52, 86, 128)) * 256)
         self.assertEqual(self.source.read_bytes(), self.initial)
+
+    def test_transparent_fill_reaches_previews_iso_and_decoded_composition(self):
+        self.set_colours(mode="recolour", fill="alpha")
+        before = {p: p.read_bytes() for p in self.workspace.rglob("*") if p.is_file()}
+        edits = []
+        with self.source.open("rb") as stream:
+            _, report = ws.prepare(stream, self.workspace, self.slots, texture_edits=edits)
+        self.assertEqual(len(edits), 2)
+        self.assertEqual({edit[5]["compressed"] for edit in edits}, {True, False})
+        for _, _, original, target, _, _ in edits:
+            self.assertEqual(original[:-1024], target[:-1024])
+            self.assertNotEqual(original[-1021::4], target[-1021::4])
+            self.assertEqual(set(target[-1021::4]), {0})
+        for change in report["changes"]:
+            self.assertNotEqual(change["original_palette_alpha_sha256"], change["palette_alpha_sha256"])
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        ws.export(self.source, self.workspace, self.slots)
+        with Image.open(self.workspace / "020" / "home" / "numbers.preview.png") as image:
+            self.assertEqual(image.getchannel("A").getextrema(), (0, 0))
+        built = ws.build(self.source, self.output, self.workspace, self.slots)
+        self.assertEqual({(r["surface"], r["target"]) for r in built["changes"]},
+                         {("game", "numbers"), ("preview", "numbers")})
+        output = self.output.read_bytes()
+        for offset, _, _, target, _, context in edits:
+            row = next(row for row in self.rows if row["body_offset"] == offset)
+            body = output[offset:offset + row["stored_body_size"]]
+            actual = ws.decode(body, len(target))[0] if context["compressed"] else body
+            self.assertEqual(actual, target)
+        self.assertEqual(self.source.read_bytes(), self.initial)
+
+    def test_palette_mode_still_refuses_unrequested_alpha_changes(self):
+        def unexpected_alpha(original, rgb):
+            return original[:3] + b"\0" + original[4:]
+        with patch.object(ws, "import_rgb", side_effect=unexpected_alpha):
+            with self.assertRaisesRegex(ValueError, "immutable lettering data changed"):
+                ws.build(self.source, self.output, self.workspace, self.slots)
+        self.assertFalse(self.output.exists())
 
     def test_skin_and_existing_patches_publish_in_one_iso_copy(self):
         self.set_colours()

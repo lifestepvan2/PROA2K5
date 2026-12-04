@@ -9,6 +9,7 @@ Sweatshirts use primary fabric. Generic shirts retain their art, with team-logo
 caps alternating between primary and dark grey in alphabetical variant order.
 Varsity uses primary/secondary over home; _alt uses dark grey/primary over away.
 Its pooled-PPG leader's number uses each uniform's numbers.fill, without outlines.
+An alpha fill omits that number.
 Number placement follows the configured native number variant and UV adjustments.
 Signs use primary with a logo, or _alt with contrasting text and team nickname.
 Low-resolution 3dcrowd variants use fixed pristine slot-020 references in every
@@ -415,7 +416,8 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
     for variant in ("home", "away"):
         if variant not in palette["uniforms"]:
             raise ValueError(f"Slot {slot:03}: varsity needs {variant} numbers.fill controls")
-        fills[variant] = parse_hex(palette["uniforms"][variant]["numbers"]["fill"])
+        fill = palette["uniforms"][variant]["numbers"]["fill"]
+        fills[variant] = None if fill == "alpha" else parse_hex(fill)
     sources = uniforms.load_manifest(workspace)["sources"]
     tshirt = master(sources, slot, "tshirt", "crowd")
     crowd = master(sources, slot, "jersey", "crowd")
@@ -457,8 +459,10 @@ def generate(slot: int, *, workspace: Path = native.DEFAULT_WS, output_root: Pat
     with Image.open(varsity_path) as source, Image.open(varsity_template_path) as template, \
             Image.open(varsity_accents_path) as accents, \
             Image.open(files[home["id"]]) as home_image, Image.open(files[away["id"]]) as away_image:
-        home_numbered = numbered_jersey(home_image, number, fills["home"], coordinates[selected["home"]])
-        away_numbered = numbered_jersey(away_image, number, fills["away"], coordinates[selected["away"]])
+        home_numbered = (numbered_jersey(home_image, number, fills["home"], coordinates[selected["home"]])
+                        if fills["home"] is not None else home_image.convert("RGBA"))
+        away_numbered = (numbered_jersey(away_image, number, fills["away"], coordinates[selected["away"]])
+                        if fills["away"] is not None else away_image.convert("RGBA"))
         varsity_result = render_varsity(source, home_numbered, template, accents, logo,
                                         primary, secondary)
         varsity_alt = render_varsity(source, away_numbered, template, accents, logo,

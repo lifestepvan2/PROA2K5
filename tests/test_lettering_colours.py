@@ -1,3 +1,4 @@
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -63,6 +64,50 @@ class ColourTests(unittest.TestCase):
         controls["mode"] = "monochrome"
         self.assertEqual(actual, recolour(body, 1024, 64, controls)[0])
 
+    def test_recolour_accepts_every_combination_of_transparent_layers(self):
+        body = coloured_atlas()
+        original = np.frombuffer(body[-1024:], dtype=np.uint8).reshape(256, 4)[SWZ]
+        fields = ("fill", "outline1", "outline2")
+        colours = ("#EEEEEE", "#8C3214", "#0AE61E")
+        for enabled in itertools.product((False, True), repeat=3):
+            settings = {"mode": "recolour", **{
+                field: colour if keep else "alpha" for field, colour, keep in zip(fields, colours, enabled)}}
+            with self.subTest(enabled=enabled):
+                validate_controls({"schema": 1, "numbers": settings, "names": settings})
+                palette, diagnostics = recolour(body, 1024, 64, settings)
+                result = np.frombuffer(palette, dtype=np.uint8).reshape(256, 4)[SWZ]
+                for index, keep, colour in zip((1, 2, 3), enabled, colours):
+                    self.assertEqual(result[index, 3], 128 if keep else 0)
+                    if keep:
+                        np.testing.assert_array_equal(result[index, :3], parse_hex(colour))
+                np.testing.assert_array_equal(result[original[:, 3] == 0], original[original[:, 3] == 0])
+                self.assertTrue(np.all(result[:, 3] <= original[:, 3]))
+                self.assertEqual(diagnostics["alpha_entries_changed"],
+                                 np.count_nonzero(result[:, 3] != original[:, 3]))
+
+    def test_transparent_blends_reduce_alpha_without_darkening_retained_colours(self):
+        body = coloured_atlas()
+        settings = dict(mode="recolour", fill="#EEEEEE", outline1="alpha", outline2="alpha")
+        palette, _ = recolour(body, 1024, 64, settings)
+        result = np.frombuffer(palette, dtype=np.uint8).reshape(256, 4)[SWZ]
+        self.assertAlmostEqual(int(result[4, 3]), 96, delta=1)
+        np.testing.assert_array_equal(result[result[:, 3] != 0, :3],
+                                      np.tile([238, 238, 238], (np.count_nonzero(result[:, 3]), 1)))
+        self.assertGreater(result[200, 3], 0)  # Used only outside the base-level raster.
+        self.assertLess(result[200, 3], 128)
+        settings.update(fill="alpha", outline1="#8C3214")
+        palette, _ = recolour(body, 1024, 64, settings)
+        result = np.frombuffer(palette, dtype=np.uint8).reshape(256, 4)[SWZ]
+        self.assertAlmostEqual(int(result[5, 3]), 32, delta=1)
+        self.assertAlmostEqual(int(result[6, 3]), 8, delta=1)
+        np.testing.assert_array_equal(result[5:7, :3], [[140, 50, 20], [140, 50, 20]])
+
+    def test_recolour_without_alpha_matches_existing_outlined_mode(self):
+        body = coloured_atlas()
+        settings = dict(mode="outlined", fill="#0C8C50", outline1="#FFFFFF", outline2="#000000")
+        self.assertEqual(recolour(body, 1024, 64, settings)[0],
+                         recolour(body, 1024, 64, {**settings, "mode": "recolour"})[0])
+
     def test_collinear_and_identical_reference_colours_remain_finite(self):
         for bases in (np.array([[0., 0., 0.], [255., 255., 255.], [255., 255., 255.]]),
                       np.ones((3, 3)) * 255):
@@ -96,6 +141,11 @@ class ColourTests(unittest.TestCase):
                        {"schema": 1, "numbers": {**settings, "outline": "#000000"}, "names": settings}):
             with self.subTest(config=config), self.assertRaises(ValueError):
                 validate_controls(config)
+        for mode in ("palette", "monochrome", "outlined", "recolour"):
+            for field in ("fill", "outline1", "outline2"):
+                invalid = {**settings, "mode": mode, field: "Alpha" if mode == "recolour" else "alpha"}
+                with self.subTest(mode=mode, field=field), self.assertRaises(ValueError):
+                    validate_controls({"schema": 1, "numbers": invalid, "names": settings})
 
 
 if __name__ == "__main__":
