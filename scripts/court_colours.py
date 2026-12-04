@@ -54,8 +54,10 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
     roles = profile(arena)
     transparent = {field for field in ("primary", "secondary") if controls[field] == "alpha"}
     alpha_profiles = {
-        16: {"asset": "s016.iff", "primary": [12], "secondary": [11], "supported": {"primary", "secondary"}},
-        18: {"asset": "s018.iff", "primary": [0], "secondary": [17], "supported": {"primary", "secondary"}},
+        16: {"asset": "s016.iff", "primary": [12], "secondary": [11],
+             "supported": {"primary", "secondary"}, "apron": (0x1A6D0, 12, 14)},
+        18: {"asset": "s018.iff", "primary": [0], "secondary": [17],
+             "supported": {"primary", "secondary"}, "apron": (0x1050, 0, 2)},
     }
     alpha_profile = alpha_profiles.get(arena["slot"])
     if transparent and (alpha_profile is None or arena["asset"] != alpha_profile["asset"]
@@ -94,10 +96,11 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
             for index in roles[f"{role}_materials"]:
                 material(index, colours[role])
     if "primary" in transparent:
-        # The apron UVs continue the hardwood; its base is not a transparent overlay.
-        if struct.unpack_from("<I", source, 0x1050)[0] != 0:
-            raise ValueError("Slot 018: unexpected apron material")
-        change(0x1050, struct.pack("<I", 2))
+        # The apron is a base, not an overlay; use this arena's hardwood material.
+        offset, expected, hardwood = alpha_profile["apron"]
+        if struct.unpack_from("<I", source, offset)[0] != expected:
+            raise ValueError(f"Slot {arena['slot']:03}: unexpected apron material")
+        change(offset, struct.pack("<I", hardwood))
     if "secondary" in transparent:
         change(arena["materials"][alpha_profile["secondary"][0]]["rgba_offset"] + 3, b"\0")
     masks = arena["line_masks"] + arena["filled_circle_masks"]

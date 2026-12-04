@@ -67,13 +67,17 @@ present); the abbreviated example shows only `home`.
 | `court.secondary` | Plain zone paint and filled-circle/key masks |
 | `court.lines` | Common thin-line colour, plus Hornets' apron stripe |
 
-For **slot 018 (Koblenz)** only, `court.primary` and/or `court.secondary` may
+For **slot 018 (Koblenz)**, `court.primary` and/or `court.secondary` may
 instead be `"alpha"` with `mode: "recolour"`. Primary replaces the apron material
 with the existing hardwood material; secondary makes the zone material fully
 transparent over the hardwood. The two settings are independent, and lines still
 require an RGB colour. Both changes were reviewed in game. This is not partial
-alpha, and other arena slots refuse `"alpha"` until their different layouts are
-verified; no automatic approximation or fallback is applied.
+alpha. **Slot 016 (Kirchheim)** also supports both settings independently, using
+its own apron-to-hardwood material binding and separate zone material; its
+in-game appearance has not yet been reviewed. The material offsets and indices
+are arena-specific, not interchangeable with slot 018's. Other arena slots
+refuse `"alpha"` until their different layouts are verified; no automatic
+approximation or fallback is applied.
 
 Lettering modes: `palette` reads the existing `<variant>/*.palette.png` RGB
 swatches; `monochrome` uses `fill`; `outlined` uses all three colours. Names and
