@@ -18,6 +18,9 @@ All modes create new, copy-ready review folders under `texture_auto/textures`.
 They never write live masters, backups or previous review runs. Selected jerseys
 include gameplay/preview and opposite-side alternate copies, including hash-named
 packages. Warmups include home, away and alternate packages.
+Generated placeholders include clean alpha instead of inheriting stock alpha,
+which can contain old NBA lettering/badges. RGB fabric shading is unchanged.
+Existing jerseys read without generation flags retain their original artwork.
 Colours come from the selected native workspace's team palette.
 See [the native palette guide](../texture_workspace_ISO/team_palettes/README.md#per-team-texture-review-copies)
 for flags, output layout and acceptance. The old baseline command forwards to

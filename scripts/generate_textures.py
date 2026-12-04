@@ -406,7 +406,7 @@ def render_placeholders(rows: list[dict], files: dict[str, Path], sides: dict[st
         with Image.open(files[row["id"]]) as source:
             if source.size != image.size:
                 raise ValueError(f"{files[row['id']]}: placeholder source dimensions changed")
-            image.putalpha(source.convert("RGBA").getchannel("A"))
+        # Stock alpha can carry old wordmarks; retain the generated material alpha.
         result[row["id"]] = image
     return result
 

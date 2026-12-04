@@ -164,7 +164,7 @@ def export_fabric(overwrite=False):
 
 def render_cloth(team, kind):
     """Warm-up top / trouser cloth from the logo-less template: one plain primary colour, folds kept."""
-    return colourise(cloth_template(kind), "Jersey", team["c1"], team["c1"])
+    return colourise(cloth_template(kind), "Jersey", team["c1"], team["c1"]).convert("RGBA")
 
 
 def render(team, side, kind, tmpl):
@@ -173,13 +173,13 @@ def render(team, side, kind, tmpl):
     if kind == "warmup":
         img = colourise_jersey(tmpl, c1, c1).convert("RGBA")
         paste(img, team["logo"], *WARMUP_TEAM)
-        return img.convert("RGB")
+        return img
     body, trim = (WHITE, c1) if side == "Home" else (c1, c2)
     img = (colourise_jersey if kind == "Jersey" else colourise_shorts)(tmpl, body, trim).convert("RGBA")
     if kind == "Jersey":
         paste(img, PROA_LOGO, *JERSEY_PROA)
         paste(img, team["logo"], *JERSEY_TEAM)
-    return img.convert("RGB")
+    return img
 
 
 def save_retry(img, path, tries=6):

@@ -271,9 +271,12 @@ intermediate copy into the workspace or second generator run is needed.
 
 The selected side is also duplicated into its gameplay, preview and every
 selectable alternate destination following the ISO build's opposite-side donor
-rules, including unnamed `hash_*` packages. Each copy retains its target filename
-and alpha. These flags use the existing baseline templates: home is near-white
-(`#f0f0f0`) with `team.colorjersey1` trim; away uses `colorjersey1` with
+rules, including unnamed `hash_*` packages. Each copy retains its target filename,
+but uses clean generated RGBA rather than the target's alpha: stock alpha can
+contain original NBA lettering and badges even after RGB artwork is replaced.
+Fabric folds and weave remain unchanged in RGB. These flags use the existing
+baseline templates: home is near-white (`#f0f0f0`) with `team.colorjersey1` trim;
+away uses `colorjersey1` with
 `colorjersey2` trim. Jerseys receive the league and club chest logos; shorts
 retain the template's shaded body/stripe structure.
 

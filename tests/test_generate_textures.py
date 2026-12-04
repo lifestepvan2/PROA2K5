@@ -423,15 +423,25 @@ class GenerateFansTests(unittest.TestCase):
             before = {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
             home_colour, away_colour = (1, 120, 240), (240, 120, 1)
 
+            def generated_alpha(size):
+                alpha = Image.new("L", size, 255)
+                ImageDraw.Draw(alpha).rectangle((0, 0, size[0] - 1, 4), fill=96)
+                return alpha
+
             def uniform(team, side, kind, template):
                 self.assertEqual(team["c1"], (192, 40, 20))
                 self.assertEqual(team["c2"], (20, 80, 192))
-                return Image.new("RGB", (512, 256), home_colour if side == "Home" else away_colour)
+                image = Image.new("RGBA", (512, 256), home_colour if side == "Home" else away_colour)
+                image.putalpha(generated_alpha(image.size))
+                return image
+
+            cloth_image = Image.new("RGBA", (256, 256), home_colour)
+            cloth_image.putalpha(generated_alpha(cloth_image.size))
 
             with patch.object(fans, "proa_slots", return_value={29: 8}), \
                     patch.object(fans.baseline, "render", side_effect=uniform) as render, \
                     patch.object(fans.baseline, "render_cloth",
-                                 return_value=Image.new("RGB", (256, 256), home_colour)) as cloth, \
+                                 return_value=cloth_image) as cloth, \
                     contextlib.redirect_stdout(io.StringIO()):
                 for home, away, warmups in ((False, False, False), (False, False, True),
                                             (True, False, False), (False, True, False),
@@ -468,10 +478,46 @@ class GenerateFansTests(unittest.TestCase):
                         live = next(workspace.rglob(f"*__{row['id']}.png"))
                         generated = root / live.relative_to(workspace / "uniforms")
                         if generated.exists():
-                            with Image.open(generated) as new, Image.open(live) as old:
+                            with Image.open(generated) as new:
                                 np.testing.assert_array_equal(np.asarray(new)[:, :, 3],
-                                                              np.asarray(old)[:, :, 3])
+                                                              np.asarray(generated_alpha(new.size)))
                     self.assertEqual(before, {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()})
+
+    def test_baseline_rgba_prevents_stock_wordmarks_returning_through_alpha(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            logo = root / "logo.png"
+            Image.new("RGBA", (20, 20), "red").save(logo)
+            colours = {"colorjersey1": "#ec7404", "colorjersey2": "#222222"}
+            team = {"c1": (236, 116, 4), "c2": (34, 34, 34), "logo": logo}
+            for texture, kind, template_name in (
+                ("unif", "Jersey", "jersey_tmpl.png"),
+                ("short", "shorts", "short_tmpl.png"),
+                ("top", "warmup", "warmup_tmpl.png"),
+                ("slv", "cloth-top", None), ("pnt", "cloth-shorts", None),
+            ):
+                for side in ("home", "away") if texture in ("unif", "short") else ("home",):
+                    with self.subTest(texture=texture, side=side):
+                        if template_name:
+                            with Image.open(fans.baseline.TEMPLATES / template_name) as template:
+                                clean = fans.baseline.render(team, side.title(), kind, template)
+                        else:
+                            clean = fans.baseline.render_cloth(team, kind)
+                        self.assertEqual(clean.mode, "RGBA")
+                        stock = clean.copy()
+                        alpha = Image.new("L", stock.size, 189)
+                        ImageDraw.Draw(alpha).text((40, 110), "KINGS", fill=255)
+                        stock.putalpha(alpha)
+                        target = root / "stock.png"
+                        stock.save(target)
+                        before = target.read_bytes()
+                        row = {"id": "test", "texture": texture, "asset_hash": "package"}
+                        result = fans.render_placeholders(
+                            [row], {"test": target}, {"package": side}, colours, logo)["test"]
+                        np.testing.assert_array_equal(np.asarray(result), np.asarray(clean))
+                        self.assertFalse(np.array_equal(np.asarray(result.getchannel("A")),
+                                                        np.asarray(alpha)))
+                        self.assertEqual(before, target.read_bytes())
 
     def test_incomplete_requested_uniform_or_warmup_refuses_before_publication(self):
         with tempfile.TemporaryDirectory() as directory:
