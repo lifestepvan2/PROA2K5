@@ -108,6 +108,39 @@ class ColourTests(unittest.TestCase):
         self.assertEqual(recolour(body, 1024, 64, settings)[0],
                          recolour(body, 1024, 64, {**settings, "mode": "recolour"})[0])
 
+    def test_fill_only_removes_matted_outline_without_thresholding_real_antialiasing(self):
+        body = bytearray(coloured_atlas())
+        logical = np.zeros((256, 4), dtype=np.uint8)
+        logical[:7] = [(236, 236, 236, 0), (20, 33, 78, 128), (203, 98, 133, 128),
+                       (253, 251, 252, 2), (197, 0, 57, 128), (208, 228, 226, 128),
+                       (108, 16, 68, 128)]
+        pixels = b"\1" * 500 + b"\2" * 300 + b"\3" + b"\4" * 40 + b"\5" * 200 + b"\6" * 30
+        for index, alpha in enumerate(range(12, 109, 12), 10):
+            logical[index, :3] = np.rint(
+                np.array([197, 0, 57]) * alpha / 128 + 255 * (1 - alpha / 128)).astype(np.uint8)
+            logical[index, 3] = alpha
+            pixels += bytes([index]) * 10
+        physical = np.zeros_like(logical)
+        physical[SWZ] = logical
+        body[-1024:] = physical.tobytes()
+        body[0x70:0x70 + 1024 * 64] = pixels.ljust(1024 * 64, b"\0")
+        palette, diagnostics = recolour(bytes(body), 1024, 64,
+                                       dict(mode="recolour", fill="#EEEEEE", outline1="alpha", outline2="alpha"))
+        output = np.frombuffer(palette, dtype=np.uint8).reshape(256, 4)[SWZ]
+        self.assertIn("alpha_matte_rgb", diagnostics)
+        self.assertEqual(output[1].tolist(), [238, 238, 238, 128])
+        self.assertLessEqual(output[4, 3], 1)
+        self.assertLessEqual(output[5, 3], 1)
+        self.assertAlmostEqual(int(output[6, 3]), 64, delta=1)
+        self.assertLessEqual(output[10:19, 3].max(), 1)
+        np.testing.assert_array_equal(output[0], logical[0])
+        logical[10, :3] = [0, 255, 0]
+        physical[SWZ] = logical
+        body[-1024:] = physical.tobytes()
+        _, ambiguous = recolour(bytes(body), 1024, 64,
+                                dict(mode="recolour", fill="#EEEEEE", outline1="alpha", outline2="alpha"))
+        self.assertNotIn("alpha_matte_rgb", ambiguous)
+
     def test_collinear_and_identical_reference_colours_remain_finite(self):
         for bases in (np.array([[0., 0., 0.], [255., 255., 255.], [255., 255., 255.]]),
                       np.ones((3, 3)) * 255):

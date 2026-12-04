@@ -89,6 +89,44 @@ def blend_weights(rgb: np.ndarray, bases: np.ndarray) -> np.ndarray:
     return best
 
 
+def fill_only_source(rgba: np.ndarray, counts: np.ndarray,
+                     bases: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict] | None:
+    directions = (bases[1:] - bases[0]).T
+    if np.linalg.matrix_rank(directions) != 2:
+        return None
+    alpha = np.clip(rgba[:, 3].astype(float) / 128, 0, 1)
+    partial = (counts > 0) & (alpha >= .05) & (alpha <= .85)
+    if len(np.unique(alpha[partial])) < 6:
+        return None
+    rgb = rgba[:, :3].astype(float)
+    design = np.column_stack((alpha[partial], 1 - alpha[partial]))
+    importance = np.sqrt(counts[partial])
+    fitted = np.linalg.lstsq(design * importance[:, None],
+                             rgb[partial] * importance[:, None], rcond=None)[0]
+    residual = rgb[partial] - design @ fitted
+    rms = float(np.sqrt(np.sum(residual ** 2 * counts[partial, None]) / (3 * counts[partial].sum())))
+    matte = fitted[1]
+    # Only invert a well-supported neutral matte ramp; ambiguous palettes keep the existing model.
+    if rms > 3 or np.ptp(matte) > 12 or matte.min() < -8 or matte.max() > 263:
+        return None
+    matte = np.clip(matte, 0, 255)
+    rgb = np.clip((rgb - (1 - alpha[:, None]) * matte) / np.maximum(alpha[:, None], 1e-10), 0, 255)
+    coordinates = np.linalg.lstsq(directions, (rgb - bases[0]).T, rcond=None)[0].T
+    coordinates = np.column_stack((1 - coordinates.sum(axis=1), coordinates))
+    candidates = (counts > 0) & (alpha >= .9)
+    if np.count_nonzero(candidates) < 3:
+        return None
+    refined = bases.copy()
+    # Low-alpha matte colours are not solid outline anchors. Keep the original fill anchor.
+    for role in (1, 2):
+        index = int(np.argmax(np.where(candidates, coordinates[:, role], -np.inf)))
+        refined[role] = rgb[index]
+    if np.linalg.matrix_rank((refined[1:] - refined[0]).T) != 2:
+        return None
+    return rgb, refined, {"alpha_matte_rgb": np.rint(matte).astype(int).tolist(),
+                          "alpha_matte_rms_rgb": rms, "alpha_source_bases": list(map(hex_colour, refined))}
+
+
 def recolour(decoded: bytes, width: int, height: int, settings: dict[str, str]) -> tuple[bytes, dict]:
     if settings["mode"] not in ("monochrome", "outlined", "recolour"):
         raise ValueError("Recolouring requires monochrome, outlined or recolour mode")
@@ -105,7 +143,13 @@ def recolour(decoded: bytes, width: int, height: int, settings: dict[str, str]) 
     if settings["mode"] == "monochrome" or (opaque.all() and (desired == desired[0]).all()):
         output[visible, :3] = desired[0].astype(np.uint8)
     else:
-        weights = blend_weights(rgba[:, :3].astype(float), bases)
+        rgb = rgba[:, :3].astype(float)
+        if np.array_equal(opaque, [True, False, False]):
+            refined = fill_only_source(rgba, counts, bases)
+            if refined is not None:
+                rgb, bases, details = refined
+                diagnostics.update(details)
+        weights = blend_weights(rgb, bases)
         if not opaque.all():
             coverage = np.clip(weights @ opaque, 0, 1)
             fallback = desired[opaque][0] if opaque.any() else np.zeros(3)
@@ -121,7 +165,7 @@ def recolour(decoded: bytes, width: int, height: int, settings: dict[str, str]) 
         diagnostics["clipped_entries"] = int(np.count_nonzero(
             visible & ((generated < 0) | (generated > 255)).any(axis=1)))
         output[visible, :3] = np.clip(generated[visible], 0, 255).astype(np.uint8)
-        residual = rgba[:, :3] - weights @ bases
+        residual = rgb - weights @ bases
         coverage = counts * (rgba[:, 3].astype(float) / 128) ** 2
         diagnostics["model_rms_rgb"] = float(np.sqrt(
             np.sum(residual ** 2 * coverage[:, None]) / (3 * coverage.sum())))

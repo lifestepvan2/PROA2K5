@@ -107,6 +107,11 @@ numbers use the same result. With RGB in all three fields, `recolour` matches
 `outlined`. Existing modes retain their original alpha and reject `"alpha"`.
 Colour roles are inferred from the pristine source, so outline assignments remain
 approximate for some fonts; refresh and inspect previews with `export`.
+When both outlines are `"alpha"`, fill-only output also removes a source matte
+when its antialiasing ramp supports a reliable fit, and excludes near-transparent
+colours from solid outline anchors. This reduces faint fill-coloured outline
+ghosts without a hard alpha cutoff. Other combinations/modes are unchanged;
+ambiguous sources keep the existing colour model.
 The separate fan-copy generator draws no outlines and omits its number when
 `numbers.fill` is `"alpha"`.
 Standalone fixed-size builds can still refuse a colour combination that exceeds

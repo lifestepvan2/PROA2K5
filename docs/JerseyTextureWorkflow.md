@@ -159,6 +159,17 @@ For monochrome white numbers and names, use this **uniform-variant section**:
   All three fields `"alpha"` hide the entire atlas. Other modes still reject
   `"alpha"` and preserve source alpha.
 
+For **fill-only** lettering (both outlines `"alpha"`), a conservative cleanup
+detects a baked neutral matte in the source's partial-alpha ramp. It requires at
+least six distinct alpha levels and a fitted RGB RMS no greater than 3. When
+supported, it removes that matte for colour-role inference and chooses solid
+outline anchors only from high-opacity, used entries, keeping the original fill
+anchor. This prevents faint outlines in the fill colour without thresholding real
+antialiasing. Ambiguous palettes retain the previous model. The correction never
+affects single-outline removal, hollow lettering or all-RGB modes.
+Accepted fits report `alpha_matte_rgb`, `alpha_matte_rms_rgb` and
+`alpha_source_bases`; source palette defaults and stored indices are unchanged.
+
 Source number rasters are not identical: the inventory includes two widths and
 59 distinct full-size silhouettes across 79 uniforms. A universal palette-index
 gradient would therefore misassign colours. The generic algorithm is shared, but
@@ -175,7 +186,7 @@ preflight/build; clipping is a bounded approximation, not an archive-size workar
 Unchanged outlined reference colours reproduce the original palette exactly.
 Setting all three outlined colours equal produces the same result as monochrome.
 Layer-alpha changes are reported separately with original/output alpha hashes;
-indices, descriptors, mip rasters and native resource sizes remain unchanged.
+indices, descriptors, mip rasters and decoded resource sizes remain unchanged.
 
 Validation covered black, white and green monochrome for all 237 sources (711
 source/preset combinations), with all 79 compressed preview spans fitting. A real
@@ -190,6 +201,13 @@ native composition, resized-resource readback and archive-relocation planning
 with 16 extra stored bytes each; standalone fixed-span builds still refuse
 those combinations rather than weakening verification. All slot-018 combinations
 fitted their original spans. This validates stored alpha, not in-game appearance.
+
+The fill-only matte cleanup was subsequently verified across the same 1,264
+source/mask cases: 94 of 158 fill-only sources accepted the conservative
+refinement; all 1,106 other cases remained byte-identical. All 79 fill-only
+compressed preview resources fitted their original spans and passed exact
+readback. A focused regression also preserves a genuine half-coverage fill edge
+and declines a deliberately inconsistent matte ramp.
 
 * Each legacy editable `*.palette.png` is a **16 x 16 RGB swatch image**, one pixel per
   logical CLUT entry (row-major). Edit at high zoom in an image editor. This avoids
