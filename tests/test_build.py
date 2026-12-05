@@ -82,15 +82,20 @@ class BuildTests(unittest.TestCase):
                 (workspace / name).touch()
             portraits = {"generated": 1, "placeholders": 0, "missing_headshots": [],
                          "suppressed_portraits": [], "master_ids": ["p1"]}
-            inputs = {"fixed": {"source": "clean"}, "generated": {"workbook": "w", "headshots": {}, "models": {}}}
+            inputs = {"workbook": "before normalization"}
+
+            def run_script(script, *_args):
+                if script == "player_database.py":
+                    inputs["workbook"] = "normalized"
+
             with patch.object(sys, "argv", ["build.py"]), patch.object(build, "ROOT", root), \
                     patch.object(build, "SOURCE", source), \
                     patch.object(build.texture_iso_workspace, "DEFAULT_WS", workspace), \
-                    patch.object(build.BuildCache, "roster_inputs", return_value=inputs), \
+                    patch.object(build.BuildCache, "roster_inputs", side_effect=lambda: dict(inputs)), \
                     patch.object(build.BuildCache, "roster_artifacts", return_value={"roster": "verified"}), \
                     patch.object(build.BuildCache, "visual_inputs", return_value={"fixed": {"visuals": "same"}}), \
                     patch.object(build.BuildCache, "visual_artifacts", return_value={"masters": "verified"}), \
-                    patch.object(build, "run") as run, \
+                    patch.object(build, "run", side_effect=run_script) as run, \
                     patch.object(build.skin_tones, "populate_workspace",
                                  return_value={"masters": 1, "players": 1, "master_ids": ["s1"]}) as skins, \
                     patch.object(build.portrait_iso, "populate", return_value=portraits) as photos, \
@@ -108,6 +113,27 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(run.call_count, 12)
                 self.assertEqual(publish.call_count, 3)
                 self.assertIn("--rematch", run.call_args_list[-2].args)
+
+    def test_workbook_change_during_face_preparation_refuses_final_roster(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = {"workbook": "initial"}
+
+            def run_script(script, *_args):
+                if script == "face_match.py":
+                    inputs["workbook"] = "edited during preparation"
+
+            with build.BuildCache(root, root / "native", root / "clean.iso", "2026_2027") as cache, \
+                    patch.object(cache, "roster_inputs", side_effect=lambda: dict(inputs)), \
+                    patch.object(build, "run", side_effect=run_script) as run, \
+                    patch.object(build.skin_tones, "populate_workspace") as skins, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "Roster workbook changed during face preparation"):
+                    build.prepare_assets(cache)
+                self.assertEqual([call.args[0] for call in run.call_args_list],
+                                 ["player_database.py", "crop_headshots.py", "build_roster.py",
+                                  "face_embed.py", "face_match.py"])
+                skins.assert_not_called()
 
     def test_non_proa_reset_protects_allocated_records_hidden_bytes_and_templates(self):
         data = bytearray([123]) * (PLAYER_BASE + PLAYER_STORAGE_COUNT * PLAYER_STRIDE)

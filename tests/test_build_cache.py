@@ -12,7 +12,7 @@ import openpyxl
 from openpyxl.styles import Font
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_cache import BuildCache, code_hashes, file_hash, workbook_hash
+from build_cache import BuildCache, file_hash, workbook_hash
 from test_team_palettes import config
 
 
@@ -68,43 +68,39 @@ class BuildCacheTests(unittest.TestCase):
             self.stage(cache)
         self.assertEqual(self.calls, 1)
 
-    def test_preparation_ignores_iso_only_court_imports_but_tracks_shared_dependencies(self):
-        scripts = self.root / "scripts"
-        scripts.mkdir()
-        for name, source in {
-            "build_roster.py": "from team_palettes import team_colours\n",
-            "team_palettes.py": (
-                "from lettering_colours import parse_hex\n"
-                "def defaults():\n    from court_colours import default_controls\n"),
-            "court_colours.py": "from court_geometry import recolour\n",
-            "court_geometry.py": "def recolour():\n    return 'old court'\n",
-            "lettering_colours.py": "def parse_hex():\n    return 'old parser'\n",
-        }.items():
-            (scripts / name).write_text(source)
+    def test_legacy_roster_key_is_updated_without_preparation_when_workbook_matches(self):
+        self.inputs = {"workbook": "same workbook"}
 
-        def stage(cache):
-            return cache.run_stage(
-                "roster", lambda: {"fixed": {"code": code_hashes(self.root, ("build_roster.py",))}},
-                self.action, self.artifacts)
+        def artifacts(report):
+            return {**self.artifacts(report), "workbook": self.inputs["workbook"]}
 
         with self.cache() as cache:
-            stage(cache)
-            for name in ("court_colours.py", "court_geometry.py"):
-                with (scripts / name).open("a") as file:
-                    file.write("\nUPDATED = True\n")
-                stage(cache)
-                self.assertEqual(self.calls, 1)
-            (scripts / "lettering_colours.py").write_text("def parse_hex():\n    return 'new parser'\n")
-            stage(cache)
-            self.assertEqual(self.calls, 2)
-            with (scripts / "build_roster.py").open("a") as file:
-                file.write("from face_helpers import match\n")
-            (scripts / "face_helpers.py").write_text("def match():\n    return 'old match'\n")
-            stage(cache)
-            self.assertEqual(self.calls, 3)
-            (scripts / "face_helpers.py").write_text("def match():\n    return 'new match'\n")
-            stage(cache)
-            self.assertEqual(self.calls, 4)
+            cache.run_stage("roster", lambda: {"fixed": {"code": "legacy"}}, self.action, artifacts)
+        with self.cache() as cache, contextlib.redirect_stdout(io.StringIO()) as log:
+            cache.run_stage("roster", lambda: self.inputs, self.action, artifacts)
+            self.assertEqual(self.calls, 1)
+            self.assertIn("cache key updated", log.getvalue())
+        with self.cache() as cache:
+            cache.run_stage("roster", lambda: self.inputs, self.action, artifacts)
+            self.assertEqual(self.calls, 1)
+
+    def test_legacy_key_does_not_bypass_changed_workbook_damaged_outputs_or_force(self):
+        for workbook, damaged, force in (("changed", False, False), ("same", True, False),
+                                         ("same", False, True)):
+            with self.subTest(workbook=workbook, damaged=damaged, force=force), self.cache() as cache:
+                cache.state["stages"].clear()
+                self.calls = 0
+                self.inputs = {"workbook": "same"}
+
+                def artifacts(report):
+                    return {**self.artifacts(report), "workbook": self.inputs["workbook"]}
+
+                cache.run_stage("roster", lambda: {"fixed": {"code": "legacy"}}, self.action, artifacts)
+                self.inputs["workbook"] = workbook
+                if damaged:
+                    self.output.write_bytes(b"damaged")
+                cache.run_stage("roster", lambda: self.inputs, self.action, artifacts, force=force)
+                self.assertEqual(self.calls, 2)
 
     def test_failed_refresh_invalidates_previous_cache_entry(self):
         with self.cache() as cache:
@@ -173,7 +169,7 @@ class BuildCacheTests(unittest.TestCase):
         self.assertNotEqual(workbook_hash(path), before)
         wb.close()
 
-    def test_roster_key_ignores_visual_colours_and_number_variants_but_not_ui(self):
+    def test_roster_key_depends_only_on_workbook_content(self):
         data = self.root / "data"
         data.mkdir()
         (data / "team_slots.csv").write_text("sheet,nba_slot\nTest,19\n")
@@ -197,7 +193,42 @@ class BuildCacheTests(unittest.TestCase):
         self.assertEqual(cache.roster_inputs(), before)
         value["team"]["colorui1"] = "#010203"
         colours.write_text(json.dumps(value))
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        (scripts / "face_match.py").write_text("UPDATED = True\n")
+        (self.root / "build.py").write_text("UPDATED = True\n")
+        (data / "blacklist.csv").write_text("changed")
+        (data / "proa_stats.json").write_text("{}")
+        cache.season = "2027_2028"
+        cache.suppress_non_proa = False
+        self.assertEqual(cache.roster_inputs(), before)
+        workbook = openpyxl.load_workbook(self.root / "proa_scraped.xlsx")
+        try:
+            workbook.active["B1"] = 76
+            workbook.save(self.root / "proa_scraped.xlsx")
+        finally:
+            workbook.close()
         self.assertNotEqual(cache.roster_inputs(), before)
+
+    def test_visual_inputs_do_not_monitor_code_or_interpreter_versions(self):
+        data = self.root / "data"
+        (data / "roster_build").mkdir(parents=True)
+        for name in ("payload_proa.bin", "player_map.csv"):
+            (data / "roster_build" / name).write_bytes(b"same roster")
+        (data / "face_match").mkdir()
+        (data / "face_match" / "skin_tone_plan.json").write_text("{}")
+        (self.workspace / "_iso_textures.json").write_text("{}")
+        cache = self.cache()
+        cache._source_hash = "verified"
+        with patch("remaining_texture_workspace.load_manifest", return_value={"sources": []}):
+            before = {stage: cache.visual_inputs(stage) for stage in ("skins", "portraits")}
+            scripts = self.root / "scripts"
+            scripts.mkdir()
+            for name in ("skin_tones.py", "portrait_iso.py", "build_cache.py"):
+                (scripts / name).write_text("UPDATED = True\n")
+            with patch.object(sys, "version", "another interpreter version"):
+                for stage in before:
+                    self.assertEqual(cache.visual_inputs(stage), before[stage])
 
     def test_generated_master_edits_refresh_but_renames_and_jerseys_do_not(self):
         row = {"id": "00000001"}

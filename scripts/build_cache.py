@@ -1,12 +1,9 @@
 """Content-verified preparation caches; ISO assembly is deliberately never cached."""
-import ast
 from contextlib import ExitStack
 import errno
 import hashlib
-import importlib.metadata
 import json
 import os
-import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Callable, NoReturn
@@ -73,38 +70,6 @@ def workbook_hash(path: Path) -> str:
 def tree_hashes(path: Path, pattern: str) -> dict:
     return {str(file.relative_to(path)): file_hash(file) for file in sorted(path.glob(pattern))
             if file.is_file()}
-
-
-def code_hashes(root: Path, names: tuple[str, ...]) -> dict:
-    pending = [root / "scripts" / name for name in names]
-    # Palette export helpers import court patching, but cached preparation never runs it.
-    assembly_only = {root / "scripts" / "court_colours.py"}
-    seen = {}
-    while pending:
-        path = pending.pop()
-        if path in seen:
-            continue
-        seen[path] = file_hash(path, optional=True)
-        if not path.is_file():
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
-        modules = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                modules.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                modules.add(node.module)
-                modules.update(f"{node.module}.{alias.name}" for alias in node.names)
-        for module in modules:
-            parts = module.split(".")
-            for base in (root / "scripts", root):
-                candidate = base.joinpath(*parts).with_suffix(".py")
-                package = base.joinpath(*parts) / "__init__.py"
-                for dependency in (candidate, package):
-                    if dependency.is_file() and dependency not in assembly_only:
-                        pending.append(dependency)
-    seen[root / "build.py"] = file_hash(root / "build.py", optional=True)
-    return {str(path.relative_to(root)): fingerprint for path, fingerprint in seen.items()}
 
 
 class BuildCache:
@@ -193,7 +158,9 @@ class BuildCache:
                      and entry["sha256"] == digest({k: v for k, v in entry.items() if k != "sha256"}))
             if not valid:
                 reason = "invalid cache entry"
-            elif entry["inputs"] != before_key:
+            elif entry["inputs"] != before_key and not (
+                    name == "roster" and isinstance(before.get("workbook"), str)
+                    and entry["artifacts"].get("workbook") == before["workbook"]):
                 reason = "inputs changed"
             else:
                 try:
@@ -202,7 +169,13 @@ class BuildCache:
                     reason = "required artifact missing"
                 else:
                     if current == entry["artifacts"]:
-                        print(f"Reusing {name} preparation (inputs and artifacts verified).", flush=True)
+                        updated = entry["inputs"] != before_key
+                        if updated:
+                            entry["inputs"] = before_key
+                            entry["sha256"] = digest({k: v for k, v in entry.items() if k != "sha256"})
+                            self.save()
+                        suffix = "; cache key updated" if updated else ""
+                        print(f"Reusing {name} preparation (inputs and artifacts verified{suffix}).", flush=True)
                         return entry["report"]
                     reason = "artifacts changed"
         print(f"Rebuilding {name} preparation ({reason}).", flush=True)
@@ -227,51 +200,8 @@ class BuildCache:
             self._source_hash = actual
         return self._source_hash
 
-    def environment(self) -> dict:
-        packages = {}
-        for name in ("openpyxl", "numpy", "Pillow", "scipy", "scikit-image", "insightface",
-                     "onnxruntime", "onnxruntime-gpu", "opencv-python", "opencv-python-headless"):
-            try:
-                packages[name] = importlib.metadata.version(name)
-            except importlib.metadata.PackageNotFoundError:
-                packages[name] = None
-        return {"python": sys.version, "executable": sys.executable, "packages": packages}
-
     def roster_inputs(self) -> dict:
-        from lettering_workspace import assignments
-        import team_palettes
-
-        data = self.root / "data"
-        ui = {}
-        for slot, team in assignments(data / "team_slots.csv").items():
-            if team is not None:
-                colours = team_palettes.load(self.workspace / "team_palettes", int(slot))["team"]
-                ui[slot] = {field: colours[field].lstrip("#").upper() for field in ("colorui1", "colorui2")}
-        return {
-            "fixed": {
-                "season": self.season, "suppress_non_proa": self.suppress_non_proa,
-                "workspace": str(self.workspace.resolve()), "source": self.source_hash(),
-                "environment": self.environment(),
-                "code": code_hashes(self.root, ("player_database.py", "crop_headshots.py",
-                                               "build_roster.py", "face_embed.py", "face_match.py", "build_cache.py")),
-                "overrides": workbook_hash(data / "overrides.xlsx"),
-                "files": {name: file_hash(data / name, optional=True) for name in (
-                    "blacklist.csv", "proa_teams.csv", "team_slots.csv", "proa_stats.json",
-                    "overall_model.json", "texture_map/record_faces.csv")},
-                "defaults": tree_hashes(data / "nba_defaults", "*.csv"),
-                "face_textures": tree_hashes(data / "face_match" / "faces", "*_face.png"),
-                "raw_portraits": tree_hashes(self.root / "cache" / f"proa_{self.season}" / "portraits", "*"),
-                "portrait_inventory": file_hash(self.workspace / "_iso_textures.json"),
-                "ui": ui,
-            },
-            "generated": {
-                "workbook": workbook_hash(self.root / "proa_scraped.xlsx"),
-                "pids": file_hash(data / "face_match" / "proa_pid_map.csv", optional=True),
-                "skin_plan": file_hash(data / "face_match" / "skin_tone_plan.json", optional=True),
-                "headshots": tree_hashes(self.root / "assets" / "PS_out", "*.png"),
-                "models": tree_hashes(Path.home() / ".insightface" / "models" / "buffalo_l", "*.onnx"),
-            },
-        }
+        return {"workbook": workbook_hash(self.root / "proa_scraped.xlsx")}
 
     def roster_artifacts(self, _report: dict) -> dict:
         data = self.root / "data"
@@ -290,9 +220,6 @@ class BuildCache:
         data = self.root / "data"
         fixed = {
             "workspace": str(self.workspace.resolve()), "source": self.source_hash(),
-            "environment": self.environment(),
-            "code": code_hashes(self.root, (f"{'portrait_iso' if stage == 'portraits' else 'skin_tones'}.py",
-                                           "build_cache.py")),
             "roster": file_hash(data / "roster_build" / "payload_proa.bin"),
             "players": file_hash(data / "roster_build" / "player_map.csv"),
             "inventory": file_hash(self.workspace / "_iso_textures.json"),

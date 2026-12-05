@@ -36,19 +36,21 @@ add `--suppress-non-proa` to request the same reset there.
 `build.py` automatically caches roster/face preparation and generated portrait
 and skin masters. The first run prepares everything and records provenance;
 later unchanged builds print `Reusing ... preparation` and skip those stages.
-Manual jersey edits, visual palette changes and number-placement settings do
-not invalidate roster preparation. Team `colorui1`/`colorui2` changes do, because
-those colours are stored in the roster.
+Roster/face preparation has one automatic input trigger: the contents of
+`proa_scraped.xlsx`. Workbook fingerprints include cell values, formulas and
+their cached results, but ignore cosmetic formatting and file timestamps.
+Python source, interpreter/package versions, palette/UI colours, overrides,
+headshots, season and build settings do **not** invalidate this roster input key.
+After changing those external inputs, use `--no-cache` to apply them, or
+`--rematch-faces` when deliberately refreshing roster/face preparation.
 
-Reuse requires matching input content and output hashes, not matching file
-timestamps. Workbook fingerprints include values, formulas and their cached
-results, but ignore cosmetic formatting. Changed roster inputs, overrides,
-headshots, face mappings, skin plans, relevant Python code or dependency
-versions refresh affected stages. Missing or modified generated outputs also
-refresh them. Court-patching code is excluded from preparation dependencies,
-even when imported through palette export/migration helpers: court patching runs
-only during uncached ISO assembly. Shared preparation dependencies remain tracked
-transitively, and changes to preparation/cache code itself still require a refresh.
+Code and interpreter/package monitoring are disabled for **all** preparation
+caches. Portrait and skin stages still track their actual data inputs, including
+the prepared roster and relevant image/skin-plan data.
+
+Reuse also verifies generated output hashes: missing, changed or invalid cached
+outputs still require preparation. A valid old roster cache is upgraded without
+rerunning face matching when its saved workbook hash and generated outputs match.
 Generated portraits and skin masters retain their existing
 regeneration/backup rules; this does not make manual edits to those controlled
 masters permanent. Manual jerseys remain untouched.

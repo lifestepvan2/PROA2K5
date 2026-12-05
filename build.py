@@ -43,12 +43,8 @@ def prepare_assets(cache: BuildCache, *, rematch_faces: bool = False) -> None:
         run("face_match.py", *(["--rematch"] if rematch_faces else []),
             "--iso-source", str(SOURCE), "--repack-archive")
         final = cache.roster_inputs() if cache.enabled else None
-        if checkpoint is not None and final is not None:
-            for field in ("workbook", "headshots"):
-                if checkpoint["generated"][field] != final["generated"][field]:
-                    raise ValueError(f"Roster {field} changed during face preparation; rerun the build")
-            if checkpoint["generated"]["models"] and checkpoint["generated"]["models"] != final["generated"]["models"]:
-                raise ValueError("Face models changed during preparation; rerun the build")
+        if checkpoint is not None and final != checkpoint:
+            raise ValueError("Roster workbook changed during face preparation; rerun the build")
         build_roster(*args, suppress_non_proa=cache.suppress_non_proa)
         if final is not None and final != cache.roster_inputs():
             raise ValueError("Roster inputs changed during final preparation; rerun the build")
