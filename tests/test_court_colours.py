@@ -192,6 +192,53 @@ class CourtColourTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "verified original floor layout"):
             courts.recolour(before, value, {**CONTROL, "secondary": "alpha"})
 
+    def test_slot_024_all_outer_parts_use_wood_and_both_zone_materials_clear(self):
+        value = arena()
+        value.update(slot=24, asset="s024.iff", untextured_floor_material_indices=[0, 1, 2],
+                     shared_floor_paint_material_indices=[], filled_circle_masks=[], line_masks=[])
+        value["materials"] = [{"index": i, "rgba_offset": 0x200 + i * 4, "rgba": [128, 128, 128, 255]}
+                              for i in range(19)]
+        value["materials"][0]["rgba"] = [0, 90, 65, 255]
+        value["materials"][2]["rgba"] = [255, 242, 31, 255]
+        value["plain_paint_parts"] = [
+            {"material_index": index,
+             "colour_streams": [{"format": "V4-5", "data_offset": offset, "count": 4}]}
+            for index, offset in ((17, 0x300), (18, 0x310))]
+        before = bytearray(0x1200)
+        before[0x200:0x24c] = bytes([50, 60, 70, 191]) * 19
+        before[0x300:0x308] = before[0x310:0x318] = bytes([7] * 8)
+        bindings = ((0x1110, 0), (0x1128, 1), (0x1140, 2))
+        for offset, index in bindings:
+            struct.pack_into("<I", before, offset, index)
+        before = bytes(before)
+        value["decoded_sha256"] = courts.digest(before)
+        primary, _ = courts.recolour(before, value, {**CONTROL, "primary": "alpha"})
+        for offset, _ in bindings:
+            self.assertEqual(struct.unpack_from("<I", primary, offset)[0], 3)
+        for offset in (0x244, 0x248):
+            self.assertEqual(primary[offset:offset + 4], bytes.fromhex("987654ff"))
+        for offset in (0x300, 0x310):
+            self.assertEqual(primary[offset:offset + 8], struct.pack("<H", 0xC210) * 4)
+        secondary, _ = courts.recolour(before, value, {**CONTROL, "secondary": "alpha"})
+        for offset, index in bindings:
+            self.assertEqual(struct.unpack_from("<I", secondary, offset)[0], index)
+        for offset in (0x244, 0x248):
+            self.assertEqual(secondary[offset:offset + 4], before[offset:offset + 3] + b"\0")
+        for offset in (0x300, 0x310):
+            self.assertEqual(secondary[offset:offset + 8], before[offset:offset + 8])
+        self.assertEqual(secondary[0x204:0x208], before[0x204:0x208])
+        both, _ = courts.recolour(before, value, {**CONTROL, "primary": "alpha", "secondary": "alpha"})
+        self.assertEqual({i for i, (a, b) in enumerate(zip(before, both)) if a != b},
+                         {0x1110, 0x1128, 0x1140, 0x247, 0x24b})
+        with self.assertRaisesRegex(ValueError, "verified original floor layout"):
+            courts.recolour(before + b"x", value, {**CONTROL, "secondary": "alpha"})
+        for offset, _ in bindings:
+            unexpected = bytearray(before)
+            struct.pack_into("<I", unexpected, offset, 4)
+            value["decoded_sha256"] = courts.digest(unexpected)
+            with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "Slot 024: unexpected apron material"):
+                courts.recolour(bytes(unexpected), value, {**CONTROL, "primary": "alpha"})
+
     def test_slot_016_black_line_vertices_use_selected_colour_without_changing_alpha(self):
         value = arena()
         value.update(slot=16, asset="s016.iff")

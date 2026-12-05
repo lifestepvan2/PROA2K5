@@ -614,6 +614,23 @@ Both parts already contain authored UVs, which are retained along with their
 vertex shading. Opaque primary settings and independent zone alpha are unchanged.
 Fresh-boot visual confirmation of these additional slot 016 changes is pending.
 
+Slot 024 (`s024.iff`) also supports independent apron and zone alpha. With
+`court.mode="recolour"` and `court.primary="alpha"`, all three outer-floor parts
+use native hardwood material 3: decoded bindings `0x1110` (0 to 3),
+`0x1128` (1 to 3) and `0x1140` (2 to 3). This includes the neutral-coloured
+outer surround, not just the green/yellow apron bands. All three parts already
+have authored UVs; positions, UVs and vertex shading remain unchanged.
+`court.secondary="alpha"` clears **both** plain zone materials, 17 and 18
+(alpha bytes `0xD5B` and `0xDBB`), exposing the existing in-bounds hardwood.
+Either setting can remain an opaque colour independently. Source/layout and
+original material bindings are verified before editing. No manual texture
+masters need changing. The current court colours passed all four colour/alpha
+combinations within the original 364,064-byte body and 16-byte scratch allocation.
+An isolated edited-wood test also passed native archive-repack composition with
+identical texture pixels across all four combinations. All other 29 arenas
+remained byte-identical to the previous implementation.
+Fresh-boot visual confirmation remains pending.
+
 Slot 013 applies the same guarded correction to 16 black hash-mark colour spans
 in material 12 (`lines4`), so they follow `court.lines`. Its filled free-throw
 half-circles already share descriptor `0x678` and identical UVs. The two black

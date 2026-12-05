@@ -59,6 +59,9 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
              "aprons": [(0x1A6D0, 12, 14), (0x1A6E8, 13, 14)]},
         18: {"asset": "s018.iff", "primary": [0], "secondary": [17],
              "supported": {"primary", "secondary"}, "aprons": [(0x1050, 0, 2)]},
+        24: {"asset": "s024.iff", "primary": [0, 2], "secondary": [17, 18],
+             "supported": {"primary", "secondary"},
+             "aprons": [(0x1110, 0, 3), (0x1128, 1, 3), (0x1140, 2, 3)]},
     }
     alpha_profile = alpha_profiles.get(arena["slot"])
     if transparent and (alpha_profile is None or arena["asset"] != alpha_profile["asset"]
@@ -103,7 +106,8 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
                 raise ValueError(f"Slot {arena['slot']:03}: unexpected apron material")
             change(offset, struct.pack("<I", hardwood))
     if "secondary" in transparent:
-        change(arena["materials"][alpha_profile["secondary"][0]]["rgba_offset"] + 3, b"\0")
+        for index in alpha_profile["secondary"]:
+            change(arena["materials"][index]["rgba_offset"] + 3, b"\0")
     masks = arena["line_masks"] + arena["filled_circle_masks"]
     if {mask["descriptor_offset"] for mask in arena["line_masks"]} & {
             mask["descriptor_offset"] for mask in arena["filled_circle_masks"]}:
