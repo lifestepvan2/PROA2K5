@@ -67,12 +67,13 @@ present); the abbreviated example shows only `home`.
 | `court.primary` | Apron / outer court colour bands; some arenas link these to paint |
 | `court.secondary` | Plain zone paint and filled-circle/key masks |
 | `court.lines` | Common thin-line colour, plus Hornets' apron stripe |
-| `court.midrange` | Optional, **slot 025 only**: RGB colour for the floor between the three-point arc and the key; omit to keep hardwood |
+| `court.midrange` | Optional. **Slot 025**: RGB colour for the floor between the three-point arc and the key; omit to keep hardwood. **Slot 024**: only `"alpha"`, which hides the stock lighter midrange paint so the plain hardwood shows |
 | `court.paint` | Optional, **slot 025 only**: RGB colour for the key (free-throw line to baseline); hides the stock key part; omit to keep hardwood |
 
-`court.midrange` and `court.paint` work with any court mode and need the season
-ISO archive-repacking build, because each adds a new floor mesh part. Their
-in-game appearance has not yet been reviewed.
+`court.midrange` and `court.paint` work with any court mode. Slot 025 colours
+need the season ISO archive-repacking build, because each adds a new floor mesh
+part. Slot 024 `midrange: "alpha"` is a same-length edit and works with every
+build path. Their in-game appearance has not yet been reviewed.
 
 For **slot 018 (Koblenz)**, `court.primary` and/or `court.secondary` may
 instead be `"alpha"` with `mode: "recolour"`. Primary replaces the apron material

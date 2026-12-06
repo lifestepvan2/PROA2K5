@@ -631,6 +631,17 @@ identical texture pixels across all four combinations. All other 29 arenas
 remained byte-identical to the previous implementation.
 Fresh-boot visual confirmation remains pending.
 
+Slot 024 draws its lighter midrange (inside the three-point arc, outside the
+key) as paint-mesh part 0 with textured material 16 over the full-floor
+hardwood (floor part 0, x ±778). `court.midrange="alpha"` hides it in either
+court mode. Zeroing alpha alone is not enough: material word `+0x30` is
+`0x80A8` (fixed opaque blend) on base floor materials and `0x44`
+(source-alpha blend) on the zone overlays, so the edit sets material 16's word
+to `0x44` (decoded `0xCE0`) and its alpha byte to 0 (`0xCFB`). Source digest,
+white RGBA and the opaque blend word are verified first. With the current
+primary/secondary alpha settings this passed the fixed span (364,049 of
+364,064 bytes). Fresh-boot visual confirmation is pending.
+
 Slot 025 (`s025.iff`) supports an optional `court.midrange` hex colour for the
 floor between the three-point line and the key, independent of `court.mode`.
 No stock material isolates that area. It cannot be authored as a recolour because

@@ -341,6 +341,13 @@ class CourtColourTests(unittest.TestCase):
             self.assertEqual(edit[5]["scene_growth"], {"overlays": {"midrange": "#204080"}, "system": 64})
             with self.assertRaisesRegex(ValueError, "court.midrange.*repacking"):
                 courts.prepare(io.BytesIO(header + compressed), Path("unused"))
+        hidden = {**CONTROL, "mode": "original", "midrange": "alpha"}
+        with patch.object(courts, "source_catalogue", return_value={"arenas": [value]}), \
+                patch("team_palettes.load", return_value={"court": hidden}), \
+                patch.object(courts, "recolour", return_value=(original[:-1] + b"\1", {})) as recolour:
+            [edit] = courts.decoded_edits(io.BytesIO(header + compressed), Path("unused"))
+            recolour.assert_called_once()
+            self.assertNotIn("scene_growth", edit[5])
 
     @unittest.skipUnless(ISO.is_file(), "pristine ISO not available")
     def test_slot_025_paint_hides_only_the_stock_key_material(self):
@@ -364,6 +371,29 @@ class CourtColourTests(unittest.TestCase):
             courts.recolour(source, courts.source_catalogue()["arenas"][24],
                             {"mode": "original", "primary": "#000000", "secondary": "#000000",
                              "lines": "#FFFFFF", "paint": "#204080"})
+
+    @unittest.skipUnless(ISO.is_file(), "pristine ISO not available")
+    def test_slot_024_midrange_alpha_blends_and_clears_only_the_midrange_material(self):
+        catalogue = courts.source_catalogue()["arenas"]
+        arena = catalogue[24]
+        with ISO.open("rb") as stream:
+            stream.seek(arena["asset_offset"] + arena["chunk_offset"] + 32)
+            source = decode(stream.read(arena["stored"]), arena["system"] + arena["video"])[0]
+        rgba = arena["materials"][16]["rgba_offset"]
+        blend = rgba + courts.BLEND_FROM_RGBA
+        for controls in ({"mode": "original", "primary": "#000000", "secondary": "#000000", "lines": "#FFFFFF"},
+                         {"mode": "recolour", "primary": "alpha", "secondary": "alpha", "lines": "#FFFFFF"}):
+            plain = courts.recolour(source, arena, controls)[0]
+            target, roles = courts.recolour(source, arena, {**controls, "midrange": "alpha"})
+            self.assertEqual(roles["hidden_midrange_materials"], [16])
+            self.assertEqual(struct.unpack_from("<I", target, blend)[0], 0x44)
+            self.assertEqual(target[rgba:rgba + 4], b"\xff\xff\xff\0")
+            changed = {i for i, (a, b) in enumerate(zip(plain, target)) if a != b}
+            self.assertEqual(changed, {blend, blend + 1, rgba + 3})
+        with self.assertRaisesRegex(ValueError, "court.midrange=alpha requires"):
+            courts.recolour(source, catalogue[25], {**controls, "midrange": "alpha"})
+        with self.assertRaisesRegex(ValueError, "court.midrange=alpha requires"):
+            courts.recolour(source[:-1] + b"x", arena, {**controls, "midrange": "alpha"})
 
 
 if __name__ == "__main__":

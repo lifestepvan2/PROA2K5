@@ -11,6 +11,10 @@ from patch_preview_lettering_iso import SOURCE_SHA256
 from vc_lz import decode, rebuild_tail
 
 CATALOGUE = Path(__file__).resolve().parents[1] / "data" / "texture_map" / "court_sources.json"
+# Slot 024 draws its lighter midrange as textured paint part 0 (material 16) over the hardwood.
+MIDRANGE_ALPHA_SLOT, MIDRANGE_ALPHA_MATERIAL = 24, 16
+# Material word +0x30 (relative to RGBA at +0x48): fixed opaque blend vs. source-alpha blend.
+BLEND_FROM_RGBA, OPAQUE_BLEND, ALPHA_BLEND = -0x18, 0x80A8, 0x44
 
 
 def source_catalogue() -> dict:
@@ -75,16 +79,32 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
         roles["secondary_materials"] = [index for index in roles["secondary_materials"] if index != KEY_MATERIAL]
         roles["opaque_zone_materials"] = []
         roles["hidden_key_materials"] = [KEY_MATERIAL]
-    hidden = roles.get("hidden_key_materials", [])
+    if controls.get("midrange") == "alpha":
+        rgba = arena["materials"][MIDRANGE_ALPHA_MATERIAL]["rgba_offset"] if len(
+            arena["materials"]) > MIDRANGE_ALPHA_MATERIAL else 0
+        if (arena["slot"] != MIDRANGE_ALPHA_SLOT or digest(source) != arena["decoded_sha256"]
+                or source[rgba:rgba + 4] != b"\xff" * 4
+                or struct.unpack_from("<I", source, rgba + BLEND_FROM_RGBA)[0] != OPAQUE_BLEND):
+            raise ValueError(f"Slot {arena['slot']:03}: court.midrange=alpha requires the verified original "
+                             f"slot {MIDRANGE_ALPHA_SLOT:03} midrange material")
+        roles["hidden_midrange_materials"] = [MIDRANGE_ALPHA_MATERIAL]
+    hidden = roles.get("hidden_key_materials", []) + roles.get("hidden_midrange_materials", [])
     if transparent and (alpha_profile is None or arena["asset"] != alpha_profile["asset"]
                         or not transparent <= alpha_profile["supported"]):
         raise ValueError(f"Slot {arena['slot']:03}: court alpha is not supported for {', '.join(sorted(transparent))}")
+
+    def hide(target: bytearray) -> None:
+        for index in hidden:
+            target[arena["materials"][index]["rgba_offset"] + 3] = 0
+        for index in roles.get("hidden_midrange_materials", []):
+            # Opaque materials ignore alpha; switch to the overlays' source-alpha blend.
+            struct.pack_into("<I", target, arena["materials"][index]["rgba_offset"] + BLEND_FROM_RGBA, ALPHA_BLEND)
+
     if controls["mode"] == "original":
         if not hidden:
             return source, roles
         target = bytearray(source)
-        for index in hidden:
-            target[arena["materials"][index]["rgba_offset"] + 3] = 0
+        hide(target)
         return bytes(target), roles
     if controls["mode"] != "recolour":
         raise ValueError("Unsupported court mode")
@@ -186,6 +206,8 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
             change(arena["materials"][index]["rgba_offset"] + 3, b"\xff")
     for index in hidden:
         change(arena["materials"][index]["rgba_offset"] + 3, b"\0")
+    for index in roles.get("hidden_midrange_materials", []):
+        change(arena["materials"][index]["rgba_offset"] + BLEND_FROM_RGBA, struct.pack("<I", ALPHA_BLEND))
     for entry in arena["materials"]:
         offset = entry["rgba_offset"] + 3
         expected_alpha = (0 if entry["index"] in hidden else
@@ -207,8 +229,8 @@ def decoded_edits(stream: BinaryIO, workspace: Path) -> list[tuple]:
     edits = []
     for arena in source_catalogue()["arenas"]:
         config = load(workspace, arena["slot"])["court"]
-        overlays = {field: config[field] for field in OVERLAYS if field in config}
-        if config["mode"] == "original" and not overlays:
+        overlays = {field: config[field] for field in OVERLAYS if config.get(field, "alpha") != "alpha"}
+        if config["mode"] == "original" and not overlays and "midrange" not in config:
             continue
         offset = arena["asset_offset"] + arena["chunk_offset"]
         stream.seek(offset)

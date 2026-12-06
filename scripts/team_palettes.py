@@ -52,7 +52,7 @@ def validate(value: object) -> dict:
         if field == "lines" or court[field] != "alpha":
             parse_hex(court[field])
     for field in ("midrange", "paint"):
-        if field in court:
+        if field in court and not (field == "midrange" and court[field] == "alpha"):
             parse_hex(court[field])
     return value
 
@@ -61,10 +61,14 @@ def load(workspace: Path, slot: int) -> dict:
     path = workspace / relative(slot)
     try:
         value = validate(json.loads(path.read_text(encoding="utf-8")))
+        from court_colours import MIDRANGE_ALPHA_SLOT
         from court_midrange import OVERLAYS, SLOT as OVERLAY_SLOT
         for field in OVERLAYS:
-            if field in value["court"] and slot != OVERLAY_SLOT:
-                raise ValueError(f"court.{field} is only supported for slot {OVERLAY_SLOT:03}")
+            if field == "midrange" and value["court"].get(field) == "alpha":
+                if slot != MIDRANGE_ALPHA_SLOT:
+                    raise ValueError(f"court.midrange=alpha is only supported for slot {MIDRANGE_ALPHA_SLOT:03}")
+            elif field in value["court"] and slot != OVERLAY_SLOT:
+                raise ValueError(f"court.{field} colours are only supported for slot {OVERLAY_SLOT:03}")
         return value
     except (ValueError, OSError) as error:
         raise ValueError(f"{path}: {error}") from error
