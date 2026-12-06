@@ -42,19 +42,28 @@ def validate(value: object) -> dict:
                 or type(controls["number_variant"]) is not int or controls["number_variant"] not in range(9)):
             raise ValueError(f"{variant}: number_variant must select home/away layout 0..8")
     court = value["court"]
-    if (not isinstance(court, dict) or set(court) != {"mode", "primary", "secondary", "lines"}
+    if (not isinstance(court, dict)
+            or not {"mode", "primary", "secondary", "lines"} <= set(court) <= {
+                "mode", "primary", "secondary", "lines", "midrange"}
             or court["mode"] not in ("original", "recolour")):
-        raise ValueError("court requires mode (original/recolour), primary, secondary and lines")
+        raise ValueError("court requires mode (original/recolour), primary, secondary and lines; "
+                         "midrange is optional")
     for field in ("primary", "secondary", "lines"):
         if field == "lines" or court[field] != "alpha":
             parse_hex(court[field])
+    if "midrange" in court:
+        parse_hex(court["midrange"])
     return value
 
 
 def load(workspace: Path, slot: int) -> dict:
     path = workspace / relative(slot)
     try:
-        return validate(json.loads(path.read_text(encoding="utf-8")))
+        value = validate(json.loads(path.read_text(encoding="utf-8")))
+        from court_midrange import SLOT as MIDRANGE_SLOT
+        if "midrange" in value["court"] and slot != MIDRANGE_SLOT:
+            raise ValueError(f"court.midrange is only supported for slot {MIDRANGE_SLOT:03}")
+        return value
     except (ValueError, OSError) as error:
         raise ValueError(f"{path}: {error}") from error
 

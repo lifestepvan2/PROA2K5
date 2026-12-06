@@ -332,6 +332,14 @@ class CourtColourTests(unittest.TestCase):
             damaged[-1] ^= 1
             with self.assertRaisesRegex(ValueError, "fingerprint"):
                 courts.prepare(io.BytesIO(header + damaged), Path("unused"))
+        midrange = {**CONTROL, "mode": "original", "midrange": "#204080"}
+        with patch.object(courts, "source_catalogue", return_value={"arenas": [value]}), \
+                patch("team_palettes.load", return_value={"court": midrange}):
+            [edit] = courts.decoded_edits(io.BytesIO(header + compressed), Path("unused"))
+            self.assertEqual(edit[3], original)
+            self.assertEqual(edit[5]["midrange"], {"colour": "#204080", "system": 64})
+            with self.assertRaisesRegex(ValueError, "midrange.*repacking"):
+                courts.prepare(io.BytesIO(header + compressed), Path("unused"))
 
 
 if __name__ == "__main__":

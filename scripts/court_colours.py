@@ -187,7 +187,7 @@ def decoded_edits(stream: BinaryIO, workspace: Path) -> list[tuple]:
     edits = []
     for arena in source_catalogue()["arenas"]:
         config = load(workspace, arena["slot"])["court"]
-        if config["mode"] == "original":
+        if config["mode"] == "original" and "midrange" not in config:
             continue
         offset = arena["asset_offset"] + arena["chunk_offset"]
         stream.seek(offset)
@@ -206,11 +206,14 @@ def decoded_edits(stream: BinaryIO, workspace: Path) -> list[tuple]:
             raise ValueError(f"{arena['asset']}: decoded court fingerprint differs")
         target, roles = recolour(decoded, arena, config)
         changed = [i for i, (a, b) in enumerate(zip(decoded, target)) if a != b]
-        if not changed:
+        if not changed and "midrange" not in config:
             continue
         report = {"nba_slot": arena["slot"], "asset": arena["asset"], "settings": config,
                   "profile": roles, "changed_bytes": len(changed), "stored": stored, "scratch": scratch,
                   "original_sha256": digest(body), "offset": offset + 32, "size": stored}
+        if "midrange" in config:
+            # Applied by texture_iso_workspace.prepare after all same-length edits.
+            report["midrange"] = {"colour": config["midrange"], "system": system}
         edits.append((offset + 32, body, decoded, target, scratch, report))
     return edits
 
@@ -218,6 +221,9 @@ def decoded_edits(stream: BinaryIO, workspace: Path) -> list[tuple]:
 def prepare(stream: BinaryIO, workspace: Path) -> tuple[list[tuple[int, bytes, bytes]], list[dict]]:
     patches, reports = [], []
     for offset, body, decoded, target, scratch, report in decoded_edits(stream, workspace):
+        if "midrange" in report:
+            raise ValueError(f"Slot {report['nba_slot']:03} court.midrange adds scene data and requires "
+                             "the season ISO archive-repacking path; no ISO was published.")
         first = next(index for index, (a, b) in enumerate(zip(decoded, target)) if a != b)
         try:
             rebuilt = rebuild_tail(body, len(decoded), target[first:], scratch)

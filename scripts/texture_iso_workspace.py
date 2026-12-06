@@ -20,9 +20,11 @@ import numpy as np
 from PIL import Image
 
 import archive_iso
+import court_midrange
 import uniform_slot_copies
 from inventory_lettering_iso import asset_hash
 from iso_copy import hash_stream, publish_iso_copy
+from lettering_colours import parse_hex
 from native_texture import display, encode, encode_shared, resize_rgba
 from patch_lettering_iso import ISO_SIZE
 from patch_preview_lettering_iso import SOURCE_SHA256
@@ -329,9 +331,14 @@ def prepare(stream, workspace: Path = DEFAULT_WS, court_edits: list | None = Non
         raise ValueError("Invalid explicit native palette policy")
     resources = {}
     skin_controls = set()
+    growth = {}
     for offset, body, original, target, scratch, report in (court_edits or []) + (texture_edits or []):
         if offset in inherited:
             continue
+        if "midrange" in report:
+            if not repack_archive:
+                raise ValueError(f"{report['asset']}: court.midrange adds scene data and requires archive repacking")
+            growth[offset] = report["midrange"]
         if report.get("modifier") == "skin_tones":
             skin_controls.add(offset)
         if offset in resources:
@@ -425,11 +432,19 @@ def prepare(stream, workspace: Path = DEFAULT_WS, court_edits: list | None = Non
             previews[detail["descriptor"]].save(preview_path)
     patches, budgets, capacity_failures = [], [], []
     for offset, (row, body, original, target) in sorted(resources.items()):
+        if offset in growth:
+            if not row["compressed"]:
+                raise ValueError("Scene growth requires a compressed native resource")
+            # Structural growth runs last: texture encoding uses the original system/video split.
+            target = court_midrange.grow(original, target, growth[offset]["system"],
+                                         bytes(parse_hex(growth[offset]["colour"])))
         if original == target:
             continue
         first = next(index for index, (a, b) in enumerate(zip(original, target)) if a != b)
         failures = []
         scratch = row["scratch"]
+        # Grown resources need a matching VC-LZ decoded-size word.
+        source = struct.pack("<I", len(target)) + body[4:] if len(target) != len(original) else body
         if row["compressed"] and repack_archive:
             cache_path = workspace / "_encoded" / "resources" / f"{digest(body + target)}.repack-v2"
             if cache_path.exists():
@@ -440,12 +455,12 @@ def prepare(stream, workspace: Path = DEFAULT_WS, court_edits: list | None = Non
                 rebuilt = cached[4:]
             else:
                 rebuilt, required_scratch = min(
-                    (recompress(body, target, distance_bits=bits) for bits in dict.fromkeys((body[8], 9))),
+                    (recompress(source, target, distance_bits=bits) for bits in dict.fromkeys((body[8], 9))),
                     key=lambda result: (len(result[0]), result[1]))
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
                 with cache_path.open("xb") as file:
                     file.write(struct.pack("<I", required_scratch) + rebuilt)
-            if (len(rebuilt) % 16 or required_scratch % 16 or rebuilt[:8] != body[:8]
+            if (len(rebuilt) % 16 or required_scratch % 16 or rebuilt[:8] != source[:8]
                     or len(target) + required_scratch < len(rebuilt)):
                 raise ValueError(f"{cache_path}: invalid resized resource identity")
             scratch = max(scratch, required_scratch)
@@ -457,7 +472,7 @@ def prepare(stream, workspace: Path = DEFAULT_WS, court_edits: list | None = Non
             fields = list(struct.unpack("<4s7I", header))
             if fields[1] != len(body) or fields[2] + fields[3] != len(original) or fields[4] != 0xFEEDBEEF:
                 raise ValueError("Resized resource header differs from the native source")
-            fields[1], fields[5] = len(rebuilt), scratch
+            fields[1], fields[2], fields[5] = len(rebuilt), fields[2] + len(target) - len(original), scratch
             updated_header = struct.pack("<4s7I", *fields)
             if updated_header != header:
                 patches.append((offset - 32, header, updated_header))
@@ -492,13 +507,14 @@ def prepare(stream, workspace: Path = DEFAULT_WS, court_edits: list | None = Non
                     file.write(rebuilt)
         else:
             rebuilt = target
-        verified = decode(rebuilt, len(original), collect_tokens=False)[0] if row["compressed"] else rebuilt
+        verified = decode(rebuilt, len(target), collect_tokens=False)[0] if row["compressed"] else rebuilt
         if (not repack_archive and len(rebuilt) != len(body)) or verified != target:
             raise ValueError("Native resource compression/readback failed")
         patches.append((offset, body, rebuilt))
         budgets.append({"asset": row["asset"], "offset": offset, "stored": len(body), "scratch": row["scratch"],
                         "new_stored": len(rebuilt), "new_scratch": scratch,
-                        "runtime_allocation_delta": scratch - row["scratch"],
+                        "runtime_allocation_delta": scratch - row["scratch"] + len(target) - len(original),
+                        "system_growth": len(target) - len(original),
                         "distance_bits": rebuilt[8] if row["compressed"] else None,
                         "decoded_sha256": digest(target)})
     patches, copy_reports = uniform_slot_copies.compose(stream, patches, copies)

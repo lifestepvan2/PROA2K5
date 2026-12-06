@@ -631,6 +631,27 @@ identical texture pixels across all four combinations. All other 29 arenas
 remained byte-identical to the previous implementation.
 Fresh-boot visual confirmation remains pending.
 
+Slot 025 (`s025.iff`) supports an optional `court.midrange` hex colour for the
+floor between the three-point line and the key, independent of `court.mode`.
+No stock material isolates that area. It cannot be authored as a recolour because
+all floor geometry is one coplanar hardwood surface. `scripts/court_midrange.py`
+therefore grows the decoded SCNE system area. It appends 0x40-aligned copies of
+the material array (adding material 17, an untextured clone of apron material 9
+with the requested RGB and alpha 255) and the mesh-1 part table (adding a fourth
+part). It also appends a new native-format VIF strip stream covering both halves:
+arc-to-baseline, outside the lane, excluding the paint.
+Root `+28/+32` and mesh `+0x5C/+0x68/+0x6C` are rebased. Growth is padded to 128
+bytes (25,088 bytes total; system 127,728 to 152,816, still below the largest
+stock arena system). Video data is unchanged. The overlay is drawn after the
+existing floor parts at equal depth, so the lines and logos from later decal
+passes stay on top. The arc is tessellated as chords with at most 0.75 units of
+sagitta, so a sliver under the painted arc line is left uncovered.
+Growth changes the stored size, so midrange requires the season ISO
+archive-repacking path. The fixed-span court path refuses it, and
+`team_palettes` rejects it for any other slot. A full season `prepare` with a test
+midrange passed archive capacity. Fresh-boot visual confirmation is pending,
+including whether the wood shader overlay tints it like the apron.
+
 Slot 013 applies the same guarded correction to 16 black hash-mark colour spans
 in material 12 (`lines4`), so they follow `court.lines`. Its filled free-throw
 half-circles already share descriptor `0x678` and identical UVs. The two black

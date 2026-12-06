@@ -37,6 +37,7 @@ class TeamPaletteTests(unittest.TestCase):
             lambda c: c["court"].update(lines=[255, 255, 255]),
             lambda c: c["court"].update(lines="alpha"),
             lambda c: c["court"].update(primary="Alpha"),
+            lambda c: c["court"].update(midrange="alpha"),
             lambda c: c["uniforms"].update(fake=c["uniforms"]["home"]),
         ]
         for mutate in mutations:
@@ -44,6 +45,18 @@ class TeamPaletteTests(unittest.TestCase):
             mutate(value)
             with self.assertRaises(ValueError):
                 palettes.validate(value)
+
+    def test_court_midrange_is_optional_and_limited_to_slot_025(self):
+        value = config()
+        value["court"]["midrange"] = "#204080"
+        with tempfile.TemporaryDirectory() as directory:
+            for slot in (25, 22):
+                path = Path(directory) / palettes.relative(slot)
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(value))
+            self.assertEqual(palettes.load(Path(directory), 25)["court"]["midrange"], "#204080")
+            with self.assertRaisesRegex(ValueError, "only supported for slot 025"):
+                palettes.load(Path(directory), 22)
 
     def test_court_primary_and_secondary_accept_full_alpha(self):
         value = config()
