@@ -29,6 +29,7 @@ def arena():
 
 
 CONTROL = {"mode": "recolour", "primary": "#123456", "secondary": "#987654", "lines": "#ABCDEF"}
+ISO = Path(r"C:\Tools\isos\ESPN NBA 2K5 (Europe).iso")
 
 
 def source():
@@ -337,9 +338,32 @@ class CourtColourTests(unittest.TestCase):
                 patch("team_palettes.load", return_value={"court": midrange}):
             [edit] = courts.decoded_edits(io.BytesIO(header + compressed), Path("unused"))
             self.assertEqual(edit[3], original)
-            self.assertEqual(edit[5]["midrange"], {"colour": "#204080", "system": 64})
-            with self.assertRaisesRegex(ValueError, "midrange.*repacking"):
+            self.assertEqual(edit[5]["scene_growth"], {"overlays": {"midrange": "#204080"}, "system": 64})
+            with self.assertRaisesRegex(ValueError, "court.midrange.*repacking"):
                 courts.prepare(io.BytesIO(header + compressed), Path("unused"))
+
+    @unittest.skipUnless(ISO.is_file(), "pristine ISO not available")
+    def test_slot_025_paint_hides_only_the_stock_key_material(self):
+        arena = courts.source_catalogue()["arenas"][25]
+        with ISO.open("rb") as stream:
+            stream.seek(arena["asset_offset"] + arena["chunk_offset"] + 32)
+            source = decode(stream.read(arena["stored"]), arena["system"] + arena["video"])[0]
+        key = arena["materials"][15]["rgba_offset"]
+        for mode in ("original", "recolour"):
+            controls = {"mode": mode, "primary": "#626065", "secondary": "#102030",
+                        "lines": "#FFFFFF", "paint": "#204080"}
+            target, roles = courts.recolour(source, arena, controls)
+            self.assertEqual(target[key:key + 4], source[key:key + 3] + b"\0")
+            self.assertNotIn(15, roles["secondary_materials"])
+            plain = courts.recolour(source, arena, {k: v for k, v in controls.items() if k != "paint"})[0]
+            changed = {i for i, (a, b) in enumerate(zip(plain, target)) if a != b}
+            # Only the key material RGBA and the skipped key vertex flattening differ from the non-paint result.
+            stream_start = arena["plain_paint_parts"][0]["stream_offset"]
+            self.assertTrue(all(key <= i < key + 4 or stream_start <= i < stream_start + 660 for i in changed))
+        with self.assertRaisesRegex(ValueError, "court.paint requires"):
+            courts.recolour(source, courts.source_catalogue()["arenas"][24],
+                            {"mode": "original", "primary": "#000000", "secondary": "#000000",
+                             "lines": "#FFFFFF", "paint": "#204080"})
 
 
 if __name__ == "__main__":

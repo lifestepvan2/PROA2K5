@@ -1,7 +1,8 @@
-"""Optional slot-025 midrange paint appended to the arena SCNE system area.
+"""Optional slot-025 midrange and key paint appended to the arena SCNE system area.
 
 No stock material isolates the floor between the three-point line and the
-key, so this adds an untextured floor-pass part to the floor mesh. Its
+key, and the stock key material is an alpha hack drawn over hardwood. Each
+overlay therefore adds an untextured floor-pass part to the floor mesh. Its
 boundaries run along painted line centres, which hide the seams. The new
 material, part table and VIF stream are appended after the existing system
 data. Video data shifts by a multiple of 128 bytes; descriptors address video
@@ -26,6 +27,8 @@ NEUTRAL = 0xC210
 MAX_BATCH = 56
 MAX_ROW = 130.0
 MAX_SAGITTA = 0.75
+OVERLAYS = ("midrange", "paint")
+KEY_MATERIAL = 15
 PREFIX = bytes.fromhex("27010003b60000022540016c0000803f000000000000000000e00000")
 
 # Painted line centres fitted from the pristine lines1/lines2 strips (U=0.5).
@@ -58,8 +61,7 @@ def columns(lane: tuple[float, float]) -> list[float]:
     return sorted(edges)
 
 
-def edge(x: float, top: float, levels: list[float]) -> list[tuple[float, float]]:
-    bottom = arc_z(x)
+def edge(x: float, bottom: float, top: float, levels: list[float]) -> list[tuple[float, float]]:
     return [(x, bottom)] + [(x, level) for level in levels if bottom + 1 < level < top - 1] + [(x, top)]
 
 
@@ -81,14 +83,21 @@ def strip(left: list[tuple], right: list[tuple]) -> list[tuple[float, float]]:
             # Re-emit the opposite edge vertex; strips can only fan through a repeat.
             sequence.append(other)
         if winding(sequence[-2], sequence[-1], vertex, len(sequence) % 2 == 1) >= 0:
-            raise ValueError("Midrange strip does not match native floor winding")
+            raise ValueError("Court overlay strip does not match native floor winding")
         sequence.append(vertex)
         last = side
     return sequence
 
 
-def regions() -> list[list[tuple[float, float, float]]]:
-    """Return one 3D strip per column for both halves (Y=0, native coplanar floor)."""
+def regions(kind: str = "midrange") -> list[list[tuple[float, float, float]]]:
+    """Return one 3D strip per column for both halves (Y=0, native coplanar floor).
+
+    Midrange spans arc to baseline outside the lane and arc to free-throw line
+    inside it; paint spans free-throw line to baseline inside the lane. Both
+    share the same vertex grid, so their common edges have no T-junctions.
+    """
+    if kind not in OVERLAYS:
+        raise ValueError(f"Unknown court overlay {kind}")
     strips = []
     for half in HALVES:
         lane = half["lane"] if half["sign"] > 0 else tuple(-x for x in reversed(half["lane"]))
@@ -100,8 +109,13 @@ def regions() -> list[list[tuple[float, float, float]]]:
         levels = sorted(top_levels + [FREE_THROW_Z])
         for left, right in zip(xs, xs[1:]):
             key = lane[0] <= (left + right) / 2 <= lane[1]
-            top = FREE_THROW_Z if key else half["baseline"]
-            sequence = strip(edge(left, top, levels), edge(right, top, levels))
+            if kind == "paint":
+                if not key:
+                    continue
+                bottom, top = (lambda x: FREE_THROW_Z), half["baseline"]
+            else:
+                bottom, top = arc_z, FREE_THROW_Z if key else half["baseline"]
+            sequence = strip(edge(left, bottom(left), top, levels), edge(right, bottom(right), top, levels))
             if half["sign"] < 0:
                 # Mirroring Z reverses winding; a leading repeat shifts strip parity back.
                 sequence = [sequence[0]] + sequence
@@ -115,7 +129,7 @@ def batch_stream(strips: list[list[tuple[float, float, float]]]) -> bytes:
     for index, positions in enumerate(strips):
         count = len(positions)
         if not 3 <= count <= MAX_BATCH:
-            raise ValueError("Midrange strip exceeds the native VU batch size")
+            raise ValueError("Court overlay strip exceeds the native VU batch size")
         buffer = index % 2
         base, header, cycle = (0x4127, 0x293, 0x12A) if not buffer else (0x41DD, 0x349, 0x1E0)
         body += struct.pack("<I12H", 0x6D030000 | base, 1, 0, 0, 0, 0x8000 | count,
@@ -132,15 +146,16 @@ def batch_stream(strips: list[list[tuple[float, float, float]]]) -> bytes:
     return struct.pack("<II", 0x60000000 | -(-(size - 16) // 16), 0) + bytes(body)
 
 
-def grow(source: bytes, target: bytes, system: int, colour: bytes) -> bytes:
-    """Append the midrange overlay after all same-length colour/texture edits."""
+def grow(source: bytes, target: bytes, system: int, overlays: dict[str, bytes]) -> bytes:
+    """Append the requested overlays after all same-length colour/texture edits."""
     if digest(source) != DECODED_SHA256 or system != SYSTEM or len(target) != len(source):
-        raise ValueError("Slot 025 midrange requires the verified original s025 floor scene")
-    if len(colour) != 3:
-        raise ValueError("Midrange colour must be RGB")
+        raise ValueError("Slot 025 court overlays require the verified original s025 floor scene")
+    kinds = [kind for kind in OVERLAYS if kind in overlays]
+    if not kinds or set(overlays) - set(kinds) or any(len(overlays[kind]) != 3 for kind in kinds):
+        raise ValueError("Court overlays must be midrange and/or paint RGB colours")
     for start, end in ((ROOT, ROOT + 64), (MESH, MESH + 112), (PARTS, PARTS + PART_COUNT * PART_SIZE)):
         if target[start:end] != source[start:end]:
-            raise ValueError("Slot 025 midrange: scene structure was edited before growth")
+            raise ValueError("Slot 025 court overlays: scene structure was edited before growth")
     if (relative(target, ROOT + 32) != MATERIALS
             or struct.unpack_from("<I", target, ROOT + 28)[0] != MATERIAL_COUNT
             or relative(target, MESH + 0x6C) != PARTS
@@ -150,37 +165,40 @@ def grow(source: bytes, target: bytes, system: int, colour: bytes) -> bytes:
                 for index in range(PART_COUNT)] != [8, APRON_MATERIAL, 10]
             or struct.unpack_from("<i", target, PARTS + PART_SIZE + 16)[0] != PART_FIELD
             or struct.unpack_from("<I", target, MATERIALS + APRON_MATERIAL * MATERIAL_SIZE + 0x4C)[0]):
-        raise ValueError("Slot 025 midrange: unexpected floor mesh layout")
+        raise ValueError("Slot 025 court overlays: unexpected floor mesh layout")
     data = bytearray(target[:system])
     data += bytes(-len(data) % 0x40)
     materials = len(data)
-    for index in range(MATERIAL_COUNT + 1):
-        old = MATERIALS + MATERIAL_SIZE * (APRON_MATERIAL if index == MATERIAL_COUNT else index)
+    for index in range(MATERIAL_COUNT + len(kinds)):
+        old = MATERIALS + MATERIAL_SIZE * (APRON_MATERIAL if index >= MATERIAL_COUNT else index)
         new = materials + MATERIAL_SIZE * index
         record = bytearray(target[old:old + MATERIAL_SIZE])
         for field in (0x4C, 0x58):
             if struct.unpack_from("<I", record, field)[0]:
                 record[field:field + 4] = pointer(new + field, relative(target, old + field))
-        if index == MATERIAL_COUNT:
-            record[0x48:0x4C] = colour + b"\xff"
+        if index >= MATERIAL_COUNT:
+            record[0x48:0x4C] = overlays[kinds[index - MATERIAL_COUNT]] + b"\xff"
         data += record
     table = len(data)
-    data += bytes(PART_SIZE * (PART_COUNT + 1))
+    data += bytes(PART_SIZE * (PART_COUNT + len(kinds)))
     data += bytes(-len(data) % 0x40)
-    stream_offset = len(data)
-    stream = batch_stream(regions())
-    data += stream + bytes(-len(stream) % 0x40)
+    streams = []
+    for kind in kinds:
+        stream = batch_stream(regions(kind))
+        streams.append((len(data), stream))
+        data += stream + bytes(-len(stream) % 0x40)
     for index in range(PART_COUNT):
         old, new = PARTS + PART_SIZE * index, table + PART_SIZE * index
         data[new:new + PART_SIZE] = target[old:old + PART_SIZE]
         data[new:new + 4] = pointer(new, relative(target, old))
-    new = table + PART_SIZE * PART_COUNT
-    data[new:new + PART_SIZE] = pointer(new, stream_offset) + struct.pack(
-        "<IIIiI", len(stream), MATERIAL_COUNT, 0, PART_FIELD, 0)
-    data[ROOT + 28:ROOT + 32] = struct.pack("<I", MATERIAL_COUNT + 1)
+    for index, (stream_offset, stream) in enumerate(streams):
+        new = table + PART_SIZE * (PART_COUNT + index)
+        data[new:new + PART_SIZE] = pointer(new, stream_offset) + struct.pack(
+            "<IIIiI", len(stream), MATERIAL_COUNT + index, 0, PART_FIELD, 0)
+    data[ROOT + 28:ROOT + 32] = struct.pack("<I", MATERIAL_COUNT + len(kinds))
     data[ROOT + 32:ROOT + 36] = pointer(ROOT + 32, materials)
-    data[MESH + 0x5C:MESH + 0x60] = pointer(MESH + 0x5C, table + PART_SIZE * (PART_COUNT + 1))
-    data[MESH + 0x68:MESH + 0x6C] = struct.pack("<I", PART_COUNT + 1)
+    data[MESH + 0x5C:MESH + 0x60] = pointer(MESH + 0x5C, table + PART_SIZE * (PART_COUNT + len(kinds)))
+    data[MESH + 0x68:MESH + 0x6C] = struct.pack("<I", PART_COUNT + len(kinds))
     data[MESH + 0x6C:MESH + 0x70] = pointer(MESH + 0x6C, table)
     data += bytes(-(len(data) - system) % 128)
     return bytes(data) + target[system:]

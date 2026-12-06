@@ -335,10 +335,10 @@ def prepare(stream, workspace: Path = DEFAULT_WS, court_edits: list | None = Non
     for offset, body, original, target, scratch, report in (court_edits or []) + (texture_edits or []):
         if offset in inherited:
             continue
-        if "midrange" in report:
+        if "scene_growth" in report:
             if not repack_archive:
-                raise ValueError(f"{report['asset']}: court.midrange adds scene data and requires archive repacking")
-            growth[offset] = report["midrange"]
+                raise ValueError(f"{report['asset']}: court overlays add scene data and require archive repacking")
+            growth[offset] = report["scene_growth"]
         if report.get("modifier") == "skin_tones":
             skin_controls.add(offset)
         if offset in resources:
@@ -437,7 +437,8 @@ def prepare(stream, workspace: Path = DEFAULT_WS, court_edits: list | None = Non
                 raise ValueError("Scene growth requires a compressed native resource")
             # Structural growth runs last: texture encoding uses the original system/video split.
             target = court_midrange.grow(original, target, growth[offset]["system"],
-                                         bytes(parse_hex(growth[offset]["colour"])))
+                                         {kind: bytes(parse_hex(colour))
+                                          for kind, colour in growth[offset]["overlays"].items()})
         if original == target:
             continue
         first = next(index for index, (a, b) in enumerate(zip(original, target)) if a != b)

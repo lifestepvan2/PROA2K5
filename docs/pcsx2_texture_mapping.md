@@ -652,6 +652,18 @@ archive-repacking path. The fixed-span court path refuses it, and
 midrange passed archive capacity. Fresh-boot visual confirmation is pending,
 including whether the wood shader overlay tints it like the apron.
 
+Slot 025 also supports an optional `court.paint` hex colour for the key. The
+stock key is a separate paint-mesh part using `key2alpha_hack` (material 15):
+black with alpha 198, which still renders as hardwood in game. When `paint` is
+set, the same builder adds another apron-clone material, part and strip stream
+to the floor mesh. It covers the lane from the free-throw line to the baseline,
+and its lane-edge and free-throw-line vertices are shared with the midrange grid.
+Material 15's alpha is set to 0 and its RGB is kept. It is
+removed from the `secondary` role and the vertex flattening, so it cannot cover
+the overlay. `secondary` still recolours the filled free-throw circle texture.
+Midrange and paint each add a material (17, then 18 when both are set) and a
+floor part, in that order.
+
 Slot 013 applies the same guarded correction to 16 black hash-mark colour spans
 in material 12 (`lines4`), so they follow `court.lines`. Its filled free-throw
 half-circles already share descriptor `0x678` and identical UVs. The two black

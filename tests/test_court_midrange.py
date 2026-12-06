@@ -48,6 +48,28 @@ class CourtMidrangeTests(unittest.TestCase):
             self.assertAlmostEqual(max(z for _, z in points), half["baseline"], places=3)
             self.assertAlmostEqual(max(abs(x) for x, _ in points), midrange.CORNER_X, places=3)
 
+    def test_paint_fills_key_and_shares_the_midrange_grid(self):
+        paint = midrange.regions("paint")
+        area = 0.0
+        for strip in paint:
+            self.assertLessEqual(len(strip), midrange.MAX_BATCH)
+            for cross in triangles(strip):
+                self.assertLessEqual(cross, 1e-6)
+                area -= cross / 2
+        expected = sum((half["baseline"] - midrange.FREE_THROW_Z) * (half["lane"][1] - half["lane"][0])
+                       for half in midrange.HALVES)
+        self.assertAlmostEqual(area, expected, places=2)
+        # Every paint vertex on a lane edge or free-throw line also exists in the midrange mesh.
+        shared = {(round(x, 3), round(z, 3)) for strip in midrange.regions() for x, _, z in strip}
+        boundary = [(round(x, 3), round(z, 3)) for strip in paint for x, _, z in strip
+                    if abs(abs(z) - midrange.FREE_THROW_Z) < 1e-3
+                    or any(abs(x - edge * sign) < 1e-3 for half in midrange.HALVES
+                           for sign in (half["sign"],) for edge in half["lane"])]
+        self.assertTrue(boundary)
+        self.assertLessEqual(set(boundary), shared)
+        with self.assertRaisesRegex(ValueError, "Unknown court overlay"):
+            midrange.regions("apron")
+
     def test_stream_uses_native_floor_framing(self):
         strips = [[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)]] * 3
         stream = midrange.batch_stream(strips)
@@ -68,7 +90,7 @@ class CourtMidrangeTests(unittest.TestCase):
         with ISO.open("rb") as stream:
             stream.seek(arena["asset_offset"] + arena["chunk_offset"] + 32)
             source = decode(stream.read(arena["stored"]), arena["system"] + arena["video"])[0]
-        grown = midrange.grow(source, source, arena["system"], b"\x20\x90\x40")
+        grown = midrange.grow(source, source, arena["system"], {"midrange": b"\x20\x90\x40"})
         growth = len(grown) - len(source)
         self.assertEqual(growth % 128, 0)
         self.assertEqual(grown[arena["system"] + growth:], source[arena["system"]:])
@@ -92,11 +114,37 @@ class CourtMidrangeTests(unittest.TestCase):
         self.assertEqual(material, midrange.MATERIAL_COUNT)
         self.assertEqual(grown[stream_offset:stream_offset + size], midrange.batch_stream(midrange.regions()))
         with self.assertRaisesRegex(ValueError, "verified original"):
-            midrange.grow(source[:-1] + b"\0", source, arena["system"], b"\0\0\0")
+            midrange.grow(source[:-1] + b"\0", source, arena["system"], {"midrange": b"\0\0\0"})
         edited = bytearray(source)
         edited[midrange.MESH + 0x68] += 1
         with self.assertRaisesRegex(ValueError, "structure was edited"):
-            midrange.grow(source, bytes(edited), arena["system"], b"\0\0\0")
+            midrange.grow(source, bytes(edited), arena["system"], {"midrange": b"\0\0\0"})
+        with self.assertRaisesRegex(ValueError, "midrange and/or paint"):
+            midrange.grow(source, source, arena["system"], {"apron": b"\0\0\0"})
+
+    @unittest.skipUnless(ISO.is_file(), "pristine ISO not available")
+    def test_grow_adds_independent_midrange_and_paint_parts(self):
+        from court_colours import source_catalogue
+        from vc_lz import decode
+        arena = source_catalogue()["arenas"][midrange.SLOT]
+        with ISO.open("rb") as stream:
+            stream.seek(arena["asset_offset"] + arena["chunk_offset"] + 32)
+            source = decode(stream.read(arena["stored"]), arena["system"] + arena["video"])[0]
+        grown = midrange.grow(source, source, arena["system"], {"paint": b"\x01\x02\x03", "midrange": b"\x04\x05\x06"})
+        self.assertEqual((len(grown) - len(source)) % 128, 0)
+        materials = midrange.relative(grown, midrange.ROOT + 32)
+        table = midrange.relative(grown, midrange.MESH + 0x6C)
+        self.assertEqual(struct.unpack_from("<I", grown, midrange.MESH + 0x68)[0], 5)
+        self.assertEqual(midrange.relative(grown, midrange.MESH + 0x5C), table + 5 * 24)
+        for slot, (kind, colour) in enumerate((("midrange", b"\x04\x05\x06"), ("paint", b"\x01\x02\x03"))):
+            index = midrange.MATERIAL_COUNT + slot
+            record = materials + 0x60 * index
+            self.assertEqual(grown[record + 0x48:record + 0x4C], colour + b"\xff")
+            part = table + 24 * (midrange.PART_COUNT + slot)
+            size, material = struct.unpack_from("<II", grown, part + 4)
+            self.assertEqual(material, index)
+            offset = midrange.relative(grown, part)
+            self.assertEqual(grown[offset:offset + size], midrange.batch_stream(midrange.regions(kind)))
 
 
 if __name__ == "__main__":

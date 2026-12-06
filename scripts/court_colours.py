@@ -4,6 +4,7 @@ import struct
 from pathlib import Path
 from typing import BinaryIO
 
+from court_midrange import KEY_MATERIAL, OVERLAYS, SLOT as OVERLAY_SLOT
 from lettering_colours import parse_hex
 from patch_lettering_iso import digest
 from patch_preview_lettering_iso import SOURCE_SHA256
@@ -64,11 +65,27 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
              "aprons": [(0x1110, 0, 3), (0x1128, 1, 3), (0x1140, 2, 3)]},
     }
     alpha_profile = alpha_profiles.get(arena["slot"])
+    paint = "paint" in controls
+    if paint:
+        if (arena["slot"] != OVERLAY_SLOT or digest(source) != arena["decoded_sha256"]
+                or [part["material_index"] for part in arena["plain_paint_parts"]] != [KEY_MATERIAL]):
+            raise ValueError(f"Slot {arena['slot']:03}: court.paint requires the verified original slot "
+                             f"{OVERLAY_SLOT:03} key layout")
+        # The floor overlay supplies the key colour; hide the stock key part above it.
+        roles["secondary_materials"] = [index for index in roles["secondary_materials"] if index != KEY_MATERIAL]
+        roles["opaque_zone_materials"] = []
+        roles["hidden_key_materials"] = [KEY_MATERIAL]
+    hidden = roles.get("hidden_key_materials", [])
     if transparent and (alpha_profile is None or arena["asset"] != alpha_profile["asset"]
                         or not transparent <= alpha_profile["supported"]):
         raise ValueError(f"Slot {arena['slot']:03}: court alpha is not supported for {', '.join(sorted(transparent))}")
     if controls["mode"] == "original":
-        return source, roles
+        if not hidden:
+            return source, roles
+        target = bytearray(source)
+        for index in hidden:
+            target[arena["materials"][index]["rgba_offset"] + 3] = 0
+        return bytes(target), roles
     if controls["mode"] != "recolour":
         raise ValueError("Unsupported court mode")
     if transparent and (digest(source) != arena["decoded_sha256"]
@@ -143,7 +160,7 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
                     raise ValueError(f"Slot {arena['slot']:03}: unexpected court vertex colours")
                 change(offset, struct.pack("<H", modulation) * 4)
     for part in arena["plain_paint_parts"]:
-        if not roles["flatten_zone_vertices"] or "secondary" in transparent:
+        if not roles["flatten_zone_vertices"] or "secondary" in transparent or hidden:
             continue
         for stream in part["colour_streams"]:
             if stream["format"] == "V4-8":
@@ -167,9 +184,12 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
     for index in roles["opaque_zone_materials"]:
         if "secondary" not in transparent:
             change(arena["materials"][index]["rgba_offset"] + 3, b"\xff")
+    for index in hidden:
+        change(arena["materials"][index]["rgba_offset"] + 3, b"\0")
     for entry in arena["materials"]:
         offset = entry["rgba_offset"] + 3
-        expected_alpha = (0 if "secondary" in transparent and entry["index"] in alpha_profile["secondary"] else
+        expected_alpha = (0 if entry["index"] in hidden else
+                          0 if "secondary" in transparent and entry["index"] in alpha_profile["secondary"] else
                           255 if "secondary" not in transparent and entry["index"] in roles["opaque_zone_materials"]
                           else source[offset])
         if target[offset] != expected_alpha:
@@ -187,7 +207,8 @@ def decoded_edits(stream: BinaryIO, workspace: Path) -> list[tuple]:
     edits = []
     for arena in source_catalogue()["arenas"]:
         config = load(workspace, arena["slot"])["court"]
-        if config["mode"] == "original" and "midrange" not in config:
+        overlays = {field: config[field] for field in OVERLAYS if field in config}
+        if config["mode"] == "original" and not overlays:
             continue
         offset = arena["asset_offset"] + arena["chunk_offset"]
         stream.seek(offset)
@@ -206,14 +227,14 @@ def decoded_edits(stream: BinaryIO, workspace: Path) -> list[tuple]:
             raise ValueError(f"{arena['asset']}: decoded court fingerprint differs")
         target, roles = recolour(decoded, arena, config)
         changed = [i for i, (a, b) in enumerate(zip(decoded, target)) if a != b]
-        if not changed and "midrange" not in config:
+        if not changed and not overlays:
             continue
         report = {"nba_slot": arena["slot"], "asset": arena["asset"], "settings": config,
                   "profile": roles, "changed_bytes": len(changed), "stored": stored, "scratch": scratch,
                   "original_sha256": digest(body), "offset": offset + 32, "size": stored}
-        if "midrange" in config:
+        if overlays:
             # Applied by texture_iso_workspace.prepare after all same-length edits.
-            report["midrange"] = {"colour": config["midrange"], "system": system}
+            report["scene_growth"] = {"overlays": overlays, "system": system}
         edits.append((offset + 32, body, decoded, target, scratch, report))
     return edits
 
@@ -221,8 +242,9 @@ def decoded_edits(stream: BinaryIO, workspace: Path) -> list[tuple]:
 def prepare(stream: BinaryIO, workspace: Path) -> tuple[list[tuple[int, bytes, bytes]], list[dict]]:
     patches, reports = [], []
     for offset, body, decoded, target, scratch, report in decoded_edits(stream, workspace):
-        if "midrange" in report:
-            raise ValueError(f"Slot {report['nba_slot']:03} court.midrange adds scene data and requires "
+        if "scene_growth" in report:
+            fields = "/".join(f"court.{field}" for field in report["scene_growth"]["overlays"])
+            raise ValueError(f"Slot {report['nba_slot']:03} {fields} adds scene data and requires "
                              "the season ISO archive-repacking path; no ISO was published.")
         first = next(index for index, (a, b) in enumerate(zip(decoded, target)) if a != b)
         try:

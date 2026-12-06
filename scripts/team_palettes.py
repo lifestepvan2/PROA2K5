@@ -44,15 +44,16 @@ def validate(value: object) -> dict:
     court = value["court"]
     if (not isinstance(court, dict)
             or not {"mode", "primary", "secondary", "lines"} <= set(court) <= {
-                "mode", "primary", "secondary", "lines", "midrange"}
+                "mode", "primary", "secondary", "lines", "midrange", "paint"}
             or court["mode"] not in ("original", "recolour")):
         raise ValueError("court requires mode (original/recolour), primary, secondary and lines; "
-                         "midrange is optional")
+                         "midrange and paint are optional")
     for field in ("primary", "secondary", "lines"):
         if field == "lines" or court[field] != "alpha":
             parse_hex(court[field])
-    if "midrange" in court:
-        parse_hex(court["midrange"])
+    for field in ("midrange", "paint"):
+        if field in court:
+            parse_hex(court[field])
     return value
 
 
@@ -60,9 +61,10 @@ def load(workspace: Path, slot: int) -> dict:
     path = workspace / relative(slot)
     try:
         value = validate(json.loads(path.read_text(encoding="utf-8")))
-        from court_midrange import SLOT as MIDRANGE_SLOT
-        if "midrange" in value["court"] and slot != MIDRANGE_SLOT:
-            raise ValueError(f"court.midrange is only supported for slot {MIDRANGE_SLOT:03}")
+        from court_midrange import OVERLAYS, SLOT as OVERLAY_SLOT
+        for field in OVERLAYS:
+            if field in value["court"] and slot != OVERLAY_SLOT:
+                raise ValueError(f"court.{field} is only supported for slot {OVERLAY_SLOT:03}")
         return value
     except (ValueError, OSError) as error:
         raise ValueError(f"{path}: {error}") from error
