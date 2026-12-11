@@ -34,6 +34,20 @@
         "outline1": "#8A642A",
         "outline2": "#F7F7F6"
       }
+    },
+    "alt": {
+      "names": {
+        "mode": "palette",
+        "fill": "#C60042",
+        "outline1": "#FFFFFF",
+        "outline2": "#CE6475"
+      },
+      "numbers": {
+        "mode": "palette",
+        "fill": "#C60042",
+        "outline1": "#000000",
+        "outline2": "#FFFFFF"
+      }
     }
   },
   "court": {

@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
@@ -13,6 +13,25 @@ from rating_map_2k5 import ATTR_OFFSETS
 
 
 class BuildTests(unittest.TestCase):
+    def test_stale_cached_arena_mapping_rebuilds_roster_without_face_matching(self):
+        cache = MagicMock()
+        cache.root = Path("root")
+        cache.workspace = Path("workspace")
+        cache.season = "2026_2027"
+        cache.suppress_non_proa = True
+        cache.enabled = True
+        cache.roster_inputs.return_value = {"workbook": "unchanged"}
+        cache.run_stage.side_effect = [
+            {}, {"masters": 0, "players": 0},
+            {"generated": 0, "placeholders": 0, "missing_headshots": [], "suppressed_portraits": []}]
+        with patch.object(build, "stale_arena_mapping", side_effect=[True, False]), \
+                patch.object(build, "build_roster") as roster, patch.object(build, "run") as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            build.prepare_assets(cache)
+        roster.assert_called_once()
+        run.assert_not_called()
+        cache.refresh_roster_artifacts.assert_called_once()
+
     def test_build_uses_current_workspace_and_never_scrapes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

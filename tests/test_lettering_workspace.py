@@ -16,6 +16,54 @@ from test_inventory_lettering_iso import resource
 
 
 class PaletteTests(unittest.TestCase):
+    def test_preview_transparent_outline_uses_jersey_colour_only_for_numbers(self):
+        body = bytearray(resource("numbers")[32:])
+        width, height = 1024, 64
+        indices = np.frombuffer(body, dtype=np.uint8, count=width * height, offset=0x70)
+        indices[:40000], indices[40000:56000], indices[56000:] = 1, 2, 3
+        palette = np.frombuffer(body, dtype=np.uint8, count=1024, offset=len(body) - 1024).reshape(256, 4)
+        palette[ws.SWZ[0]], palette[ws.SWZ[1]] = (0, 0, 0, 0), (200, 0, 0, 128)
+        palette[ws.SWZ[2]], palette[ws.SWZ[3]] = (0, 200, 0, 128), (0, 0, 200, 128)
+        decoded = bytes(body)
+        settings = {"mode": "recolour", "fill": "#224466", "outline1": "alpha", "outline2": "alpha"}
+        uniform = {"numbers": settings.copy(), "names": settings.copy()}
+        config = {"team": {"colorjersey1": "#aabbcc", "colorjersey2": "#112233"},
+                  "uniforms": {"home": uniform, "away": {"numbers": settings.copy()}}}
+        controls = {Path("020") / "colours.json": config}
+        row = {"nba_slot": 20, "variant": "home", "target": "numbers",
+               "surface": "preview", "width": width, "height": height}
+        expected, _ = ws.recolour(decoded, width, height,
+                                  {**settings, "outline1": "#aabbcc", "outline2": "#aabbcc"})
+        preview, report = ws.effective_palette(row, decoded, b"", controls)
+        self.assertEqual(preview, expected)
+        self.assertEqual(preview[3::4], decoded[-1021::4])
+        self.assertEqual(report["preview_number_background"], "#aabbcc")
+        game, _ = ws.effective_palette({**row, "surface": "game"}, decoded, b"", controls)
+        original_recolour, _ = ws.recolour(decoded, width, height, settings)
+        self.assertEqual(game, original_recolour)
+        self.assertNotEqual(game, preview)
+        self.assertEqual(uniform["numbers"], settings)
+        away, _ = ws.effective_palette({**row, "variant": "away"}, decoded, b"", controls)
+        expected_away, _ = ws.recolour(decoded, width, height,
+                                       {**settings, "outline1": "#112233", "outline2": "#112233"})
+        self.assertEqual(away, expected_away)
+        uniform["preview_number_background"] = "#fedcba"
+        custom, _ = ws.effective_palette(row, decoded, b"", controls)
+        expected_custom, _ = ws.recolour(decoded, width, height,
+                                         {**settings, "outline1": "#fedcba", "outline2": "#fedcba"})
+        self.assertEqual(custom, expected_custom)
+        uniform["numbers"]["outline2"] = "#010203"
+        single, _ = ws.effective_palette(row, decoded, b"", controls)
+        expected_single, _ = ws.recolour(decoded, width, height,
+                                         {**settings, "outline1": "#fedcba", "outline2": "#010203"})
+        self.assertEqual(single, expected_single)
+        names, _ = ws.effective_palette({**row, "target": "names"}, decoded, b"", controls)
+        self.assertEqual(names, original_recolour)
+        uniform["numbers"]["fill"] = "alpha"
+        hollow, _ = ws.effective_palette(row, decoded, b"", controls)
+        expected_hollow, _ = ws.recolour(decoded, width, height, uniform["numbers"])
+        self.assertEqual(hollow, expected_hollow)
+
     def test_logical_swizzle_round_trip_and_independent_alpha(self):
         original = bytes(value for i in range(256) for value in (i, 255 - i, i ^ 128, i % 129))
         rgb = bytearray(ws.swatch(original))
@@ -99,6 +147,31 @@ class WorkspaceTests(unittest.TestCase):
         config["uniforms"]["home"][target].update(mode=mode, fill=fill)
         path.write_text(json.dumps(config))
         return path
+
+    def test_native_id_migration_preserves_controls_and_refuses_edited_old_swatches(self):
+        with self.source.open("rb") as stream:
+            legacy, old_originals = ws.expected_manifest(stream, self.slots)
+        expected = {**legacy, "sources": [
+            {**row, "nba_slot": 21 if row["nba_slot"] == 20 else 20} for row in legacy["sources"]]}
+        new_originals = {Path(f"{41 - int(path.parts[0]):03}") / Path(*path.parts[1:]): rgb
+                         for path, rgb in old_originals.items()}
+        selected = self.set_colours()
+        config_before = selected.read_bytes()
+        edited, _ = self.edit()
+        before = {p: p.read_bytes() for p in self.workspace.rglob("*") if p.is_file()}
+        with patch.object(ws, "expected_manifest", return_value=(legacy, old_originals)):
+            with self.source.open("rb") as stream, self.assertRaisesRegex(ValueError, "edited swatch belongs"):
+                ws.upgrade_legacy_manifest(stream, self.workspace, self.slots, expected, new_originals)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        ws.save_swatch(edited, old_originals[edited.relative_to(self.workspace)])
+        with patch.object(ws, "expected_manifest", return_value=(legacy, old_originals)):
+            with self.source.open("rb") as stream:
+                ws.upgrade_legacy_manifest(stream, self.workspace, self.slots, expected, new_originals)
+        self.assertEqual(json.loads((self.workspace / "manifest.json").read_text()), expected)
+        self.assertEqual(selected.read_bytes(), config_before)
+        for path, rgb in new_originals.items():
+            self.assertEqual(ws.read_palette(self.workspace / path), rgb)
+            self.assertEqual(ws.read_palette(self.workspace / "_originals" / path), rgb)
 
     def test_colour_controls_generate_paired_numbers_and_matching_preview(self):
         config = self.set_colours()
@@ -213,12 +286,14 @@ class WorkspaceTests(unittest.TestCase):
         selected = self.set_colours()
         config = json.loads(selected.read_text())
         config["uniforms"]["home"]["number_variant"] = 6
+        config["uniforms"]["home"]["preview_number_background"] = "#123456"
         ws.save_controls(selected, config)
         other = self.set_colours(slot=21)
         before = other.read_bytes()
         ws.reset(self.source, self.workspace, self.slots, [20])
         self.assertEqual(json.loads(selected.read_text())["uniforms"]["home"]["numbers"]["mode"], "palette")
         self.assertEqual(json.loads(selected.read_text())["uniforms"]["home"]["number_variant"], 6)
+        self.assertEqual(json.loads(selected.read_text())["uniforms"]["home"]["preview_number_background"], "#123456")
         self.assertEqual(other.read_bytes(), before)
 
     def test_invalid_colour_controls_fail_before_iso_publication(self):

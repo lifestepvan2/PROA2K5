@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_roster import (PLAYER_BASE, PLAYER_COUNT, PLAYER_STRIDE, T_COUNT, T_UI_COLOURS, TEAM_BASE, TEAM_STRIDE,
-                          Payload, apply_team_colours, read_roster, write_roster)
+                          Payload, apply_team_colours, arena_assignments, read_roster, write_roster)
 from create_baseline_jersey import load_teams
 import create_baseline_jersey as jerseys
 import texture_iso_workspace as native
@@ -22,6 +22,21 @@ from team_palettes import DEFAULT_WS, team_colours
 
 
 class TeamMetadataTests(unittest.TestCase):
+    def test_arena_names_use_native_team_id_not_selection_slot(self):
+        import roster_iso
+        iso = Path(r"C:\Tools\isos\ESPN NBA 2K5 (Europe).iso")
+        if not iso.is_file():
+            self.skipTest("pristine ISO not available")
+        with iso.open("rb") as stream:
+            pl = Payload(roster_iso.baseline(roster_iso.read_source(stream)))
+        teams = [{"nba_slot": 28, "sheet": "Heidelberg", "arena": "SNP Dome", "city": "Heidelberg"},
+                 {"nba_slot": 29, "sheet": "Bochum", "arena": "Rundsporthalle", "city": "Bochum"}]
+        assignments, report, notes = arena_assignments(pl, teams)
+        self.assertEqual([(row["slot"], row["row"], row["old_arena"]) for row in report],
+                         [(28, 28, "Arena in Oakland"), (29, 29, "MCI Center")])
+        self.assertEqual(len(assignments), 4)
+        self.assertEqual(notes, [])
+
     def test_native_jersey_generation_preserves_manual_art(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

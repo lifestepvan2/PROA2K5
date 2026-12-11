@@ -1,10 +1,12 @@
 {
   "schema": 1,
   "team": {
+    "colorprimary": "#121212",
+    "colorsecondary": "#fdc300",
     "colorjersey1": "#fdc300",
     "colorjersey2": "#000000",
     "colorui1": "#fdc300",
-    "colorui2": "#000000"
+    "colorui2": "#fdc300"
   },
   "uniforms": {
     "alt": {
@@ -23,39 +25,40 @@
     },
     "away": {
       "names": {
-        "mode": "palette",
-        "fill": "#FFFFFF",
+        "mode": "monochrome",
+        "fill": "#EEEEEE",
         "outline1": "#000000",
         "outline2": "#FFFFFF"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#FFFFFF",
-        "outline1": "#000000",
-        "outline2": "#D7DDE0"
+        "mode": "recolour",
+        "fill": "#EEEEEE",
+        "outline1": "alpha",
+        "outline2": "alpha"
       },
-      "number_variant": 6
+      "number_variant": 4,
+      "preview_number_background": "#232323"
     },
     "home": {
       "names": {
-        "mode": "palette",
-        "fill": "#000000",
+        "mode": "monochrome",
+        "fill": "#111111",
         "outline1": "#054A7B",
         "outline2": "#F7F7F7"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#000000",
-        "outline1": "#003D72",
-        "outline2": "#F9FAFA"
+        "mode": "recolour",
+        "fill": "#111111",
+        "outline1": "alpha",
+        "outline2": "alpha"
       },
-      "number_variant": 6
+      "number_variant": 4
     }
   },
   "court": {
-    "mode": "original",
-    "primary": "#1B1A1B",
-    "secondary": "#003773",
-    "lines": "#FFFFFF"
+    "mode": "recolour",
+    "primary": "#121212",
+    "secondary": "#121212",
+    "lines": "#EEEEEE"
   }
 }

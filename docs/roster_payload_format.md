@@ -856,17 +856,20 @@ string pointers in the usual tagged form:
 |---|---|
 | +0x00 | arena name, e.g. `Palace of Auburn Hills` (this is what the pre-game banner shows) |
 | +0x08 | venue city, e.g. `Auburn Hills` |
-| +0x0C | `"sNNN"` string: NNN = **NBA team slot** the venue belongs to (`s021` = Pistons) |
+| +0x0C | `"sNNN"` string: NNN = the team's **native asset ID**, not necessarily its selection slot (`s021` = Pistons) |
 | +0x10 | abbreviation |
 
 Row order is **not** slot order (row 28 = `s029`, row 1 = `s028`, rows 30+ are All-Star, legend and street venues),
-so always resolve the row by its `sNNN` string. Different teams may share one arena string (Staples Center: Clippers
+so resolve the row using the team record's native ID at `+0x50` and its `sNNN` string.
+For example slot 28 (Warriors) uses `s029`, and slot 29 (Wizards) uses `s002`.
+Different teams may share one arena string (Staples Center: Clippers
 `s006` and Lakers `s015`); rewrite single fields, not all referrers.
 The game uses the heap copy of the payload (RAM `0xA95B80 + file offset`); a second copy of the name in RAM
 (e.g. `0x1CE8638`) is irrelevant. Names may be longer than the original (string is relocated).
 `build_roster.py` reads `arena,verified` alongside the team names and colours in
 `data/proa_teams.csv` and writes `data/roster_build/arena_map.csv`. `verified` describes
-the arena name only. The separate arena CSV and `--arenas` argument were removed.
+the arena name only. A cached roster with the old incorrect row mapping is rebuilt
+without rerunning face matching. The separate arena CSV and `--arenas` argument were removed.
 Live tools: `scripts/arena_table.py` (list rows from RAM), `scripts/ram_write_str.py` (in-place patch, max original length),
 `scripts/find_ps2_ram.py` (re-find RAM base after every PCSX2 restart).
 

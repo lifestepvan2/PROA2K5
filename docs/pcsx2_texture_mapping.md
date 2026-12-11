@@ -642,6 +642,16 @@ white RGBA and the opaque blend word are verified first. With the current
 primary/secondary alpha settings this passed the fixed span (364,049 of
 364,064 bytes). Fresh-boot visual confirmation is pending.
 
+Slot 029 (Bochum, `s002.iff`) supports independent apron and zone alpha in
+`court.mode="recolour"`. `court.primary="alpha"` binds both outer-floor parts
+to hardwood material 2: decoded bindings `0xFD0` (0 to 2) and `0xFE8`
+(1 to 2). `court.secondary="alpha"` sets the separate zone material 16 alpha
+byte at `0xC7B` to zero, exposing the existing hardwood underneath. The source
+fingerprint and apron bindings are checked before editing. Both settings can
+also be combined with ordinary RGB colours; lines and textured logos remain
+separate. All four combinations passed fixed-span rebuilding with the stock
+colours and white lines. In-game visual confirmation is pending.
+
 Slot 025 (`s025.iff`) supports an optional `court.midrange` hex colour for the
 floor between the three-point line and the key, independent of `court.mode`.
 No stock material isolates that area. It cannot be authored as a recolour because

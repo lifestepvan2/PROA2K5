@@ -37,11 +37,13 @@ def validate_output(source: Path, output: Path, workspace: Path) -> Path:
 def prepare(stream: BinaryIO, workspace: Path, slots: Path, stats_year: int | None = None,
             roster: Path | None = None, skin_plan: Path | None = None,
             texture_workspace: Path | None = None, *,
-            repack_archive: bool = False, basic_meshes: bool = False) -> tuple[list[tuple[int, bytes, bytes]], dict]:
+            repack_archive: bool = False, basic_meshes: bool = False,
+            migrate_workspace: bool = False) -> tuple[list[tuple[int, bytes, bytes]], dict]:
     patches, roster_report = roster_iso.prepare(stream, roster)
     if texture_workspace is None:
         visual_patches, visual_report = lettering_workspace.prepare(
-            stream, workspace, slots, None, skin_plan, repack_archive=repack_archive)
+            stream, workspace, slots, None, skin_plan, repack_archive=repack_archive,
+            migrate_workspace=migrate_workspace)
         logo_report = None
     else:
         texture_iso_workspace.validate_workspace(workspace)
@@ -50,10 +52,10 @@ def prepare(stream: BinaryIO, workspace: Path, slots: Path, stats_year: int | No
         uniform_edits = ([] if any((texture_workspace / filename).is_file()
                                   for filename in (UNIFORM_MANIFEST, TEXTURE_MANIFEST)) else None)
         options = {"texture_edits": uniform_edits} if uniform_edits is not None else {}
-        skin_options = {"compose_skin": True} if (texture_workspace / TEXTURE_MANIFEST).is_file() else {}
         visual_patches, visual_report = lettering_workspace.prepare(
             stream, workspace, slots, None, skin_plan, include_courts=False, repack_archive=repack_archive,
-            **({"texture_edits": uniform_edits} if uniform_edits is not None else {}), **skin_options)
+            migrate_workspace=migrate_workspace, texture_edits=uniform_edits,
+            compose_skin=(texture_workspace / TEXTURE_MANIFEST).is_file())
         logo_patches, logo_report = texture_iso_workspace.prepare(
             stream, texture_workspace, court_colours.decoded_edits(stream, workspace),
             repack_archive=repack_archive, slots=slots, **options)
@@ -190,7 +192,7 @@ def build_named(source: Path, output_dir: Path, roster: Path, workspace: Path,
                 *, basic_meshes: bool = False) -> dict:
     with source.open("rb") as stream:
         patches, report = prepare(stream, workspace, slots, stats_year, roster, skin_plan, texture_workspace,
-                                  repack_archive=True, basic_meshes=basic_meshes)
+                                  repack_archive=True, basic_meshes=basic_meshes, migrate_workspace=True)
         timestamp_ns = time.time_ns()
         identity = build_id(timestamp_ns)
         output = validate_output(source, output_dir / f"proa2k5_{identity}.iso", workspace)
@@ -225,7 +227,7 @@ def build(source: Path, output: Path, roster: Path, workspace: Path = lettering_
     output = validate_output(source, output, workspace)
     with source.open("rb") as stream:
         patches, report = prepare(stream, workspace, slots, stats_year, roster, skin_plan, texture_workspace,
-                                  repack_archive=repack_archive, basic_meshes=basic_meshes)
+                                  repack_archive=repack_archive, basic_meshes=basic_meshes, migrate_workspace=True)
         copy_plan = None
         if repack_archive:
             copy_plan, patches, report["archive"] = archive_iso.plan(stream, patches)

@@ -1,10 +1,10 @@
 # build_roster report
 
-- payload: 725056 bytes, CRC32 `4a3a0195`
+- payload: 725056 bytes, CRC32 `777bcc3b`
 - teams: 18, players: 264
-- string pool: free before 4000 B, freed 15144 B, free after 4802 B (largest block 4000 B)
+- string pool: free before 4000 B, freed 15156 B, free after 4830 B (largest block 4000 B)
 - stats: 264 players, 125184/175184 B; season labels require ISO anchor 2026
-- colleges: 146 shared labels (3042 UTF-16 B), 104 new rows / 457 reusable; 311 rows remaining; 0 additional unused names cleared for space; 7504 B still reclaimable (12306 B potential shared free space)
+- colleges: 146 shared labels (3042 UTF-16 B), 104 new rows / 457 reusable; 311 rows remaining; 0 additional unused names cleared for space; 7504 B still reclaimable (12334 B potential shared free space)
 - records: face-owning pool only (see player_map.csv, record_faces.csv); donor NBA teams: 12
 - longest last names: [(12, 'Frischemeier', 'Paderborn'), (12, 'Kazakevicius', 'Dragons'), (12, 'Koenig Figge', '46ers'), (12, 'Marty-Decker', 'Paderborn'), (12, 'Moenninghoff', 'Gottingen'), (12, 'Niedermanner', 'Koblenz'), (12, 'Pickett Lazo', 'Stars Bochum'), (12, 'Schwanenberg', 'Tubingen')]
 

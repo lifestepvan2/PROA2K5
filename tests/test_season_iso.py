@@ -72,7 +72,9 @@ class SeasonCompositionTests(unittest.TestCase):
                 patch.object(season, "SOURCE_SHA256", hash_stream(io.BytesIO(b"A" * 32))):
             report = season.build(self.source, self.output, self.roster, self.workspace,
                                   texture_workspace=native_workspace, repack_archive=False)
-        self.assertEqual(visual.call_args.kwargs, {"include_courts": False, "repack_archive": False})
+        self.assertEqual(visual.call_args.kwargs, {"include_courts": False, "repack_archive": False,
+                                                   "migrate_workspace": True, "texture_edits": None,
+                                                   "compose_skin": False})
         self.assertEqual(logos.call_args.args[1:], (native_workspace, court_edits))
         self.assertEqual(report["visuals"]["courts"], report["logos"]["courts"])
         self.assertEqual(self.output.read_bytes()[16:18], b"LL")
@@ -358,7 +360,9 @@ class SeasonCompositionTests(unittest.TestCase):
             report = season.build(self.source, self.output, self.roster, self.workspace,
                                   texture_workspace=self.root / "native", repack_archive=True)
         self.assertEqual(logos.call_args.kwargs, {"repack_archive": True, "slots": season.lettering_workspace.DEFAULT_SLOTS})
-        self.assertEqual(visuals.call_args.kwargs, {"include_courts": False, "repack_archive": True})
+        self.assertEqual(visuals.call_args.kwargs, {"include_courts": False, "repack_archive": True,
+                                                    "migrate_workspace": True, "texture_edits": None,
+                                                    "compose_skin": False})
         self.assertEqual(plan.call_args.args[1], [self.roster_patch, self.visual_patch, logo_patch])
         self.assertEqual(report["archive"], archive_report)
         self.assertEqual(self.output.read_bytes(), b"RR" + b"A" * 6 + b"VV" + b"A" * 6 + b"LLL" + b"A" * 13)

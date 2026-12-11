@@ -172,6 +172,14 @@ For monochrome white numbers and names, use this **uniform-variant section**:
   All three fields `"alpha"` hide the entire atlas. Other modes still reject
   `"alpha"` and preserve source alpha.
 
+For preview numbers with an RGB fill and transparent outline(s), the selection
+scene uses the original alpha and substitutes the jersey colour for removed
+outlines. Home/alt default to `team.colorjersey1`, away to `team.colorjersey2`;
+the per-uniform `preview_number_background` RGB overrides this approximation.
+This keeps gameplay and names unchanged. The colour can still produce a rim over
+patterned or shaded artwork; transparent fills retain their existing behaviour.
+The exported number PNG depicts the gameplay atlas, not the selection preview.
+
 For **fill-only** lettering (both outlines `"alpha"`), a conservative cleanup
 detects a baked neutral matte in the source's partial-alpha ramp. It requires at
 least six distinct alpha levels and a fitted RGB RMS no greater than 3. When

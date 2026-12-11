@@ -1,5 +1,6 @@
 """Build a portable ProA ISO from the current workbook and native texture workspace."""
 import argparse
+import csv
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,21 @@ def build_roster(*args: str, suppress_non_proa: bool = True) -> None:
     run("build_roster.py", *args, *(["--suppress-non-proa"] if suppress_non_proa else []))
 
 
+def stale_arena_mapping(root: Path) -> bool:
+    arena_map = root / "data" / "roster_build" / "arena_map.csv"
+    payload = root / "data" / "roster_build" / "payload_proa.bin"
+    if not arena_map.is_file() or not payload.is_file():
+        return False
+    from build_roster import Payload, arena_assignments
+    with arena_map.open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    pl = Payload(payload.read_bytes())
+    teams = [{"nba_slot": int(row["slot"]), "sheet": row["sheet"],
+              "arena": row["arena"], "city": ""} for row in rows]
+    _, expected, _ = arena_assignments(pl, teams)
+    return [int(row["row"]) for row in rows] != [row["row"] for row in expected]
+
+
 def prepare_assets(cache: BuildCache, *, rematch_faces: bool = False) -> None:
     workspace = cache.workspace
     palettes = workspace / "team_palettes"
@@ -51,6 +67,17 @@ def prepare_assets(cache: BuildCache, *, rematch_faces: bool = False) -> None:
         return {}
 
     cache.run_stage("roster", cache.roster_inputs, roster, cache.roster_artifacts, force=rematch_faces)
+
+    if stale_arena_mapping(cache.root):
+        print("Updating cached roster arena mappings (face matching unchanged).", flush=True)
+        before = cache.roster_inputs() if cache.enabled else None
+        build_roster("--season", cache.season, "--iso-source", str(SOURCE),
+                     "--team-palettes", str(palettes), suppress_non_proa=cache.suppress_non_proa)
+        if before is not None and before != cache.roster_inputs():
+            raise ValueError("Roster workbook changed during arena correction; rerun the build")
+        if stale_arena_mapping(cache.root):
+            raise ValueError("Roster arena correction did not update the cached mapping")
+        cache.refresh_roster_artifacts()
 
     def skin_masters() -> dict:
         with SOURCE.open("rb") as stream:

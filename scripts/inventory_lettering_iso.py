@@ -65,7 +65,7 @@ def lettering_chunks(data: bytes) -> list[dict]:
     return rows
 
 
-def inventory(stream) -> list[dict]:
+def inventory(stream, *, legacy: bool = False) -> list[dict]:
     stream.seek(0, 2)
     if stream.tell() != ISO_SIZE or hash_stream(stream) != SOURCE_SHA256:
         raise ValueError("Inventory requires the verified pristine Europe ISO")
@@ -86,9 +86,16 @@ def inventory(stream) -> list[dict]:
             raise ValueError("Archive entry extends outside the ISO")
         entries[key] = (index, offset, size)
     rows = []
+    if legacy:
+        asset_ids = {slot: slot for slot in range(30)}
+    else:
+        from texture_iso_workspace import team_ids
+        asset_ids = {slot: team for team, slot in team_ids().items()}
+        if set(asset_ids) != set(range(30)):
+            raise ValueError("Native team IDs must identify all thirty NBA slots")
     for slot in range(30):
         for letter, variant in (("h", "home"), ("a", "away"), ("x", "alt")):
-            names = [f"u{letter}{slot:03}.iff", f"selu{letter}{slot:03}.iff"]
+            names = [f"u{letter}{asset_ids[slot]:03}.iff", f"selu{letter}{asset_ids[slot]:03}.iff"]
             present = [asset_hash(name) in entries for name in names]
             if letter == "x" and not any(present):
                 continue

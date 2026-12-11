@@ -203,6 +203,13 @@ class BuildCache:
     def roster_inputs(self) -> dict:
         return {"workbook": workbook_hash(self.root / "proa_scraped.xlsx")}
 
+    def refresh_roster_artifacts(self) -> None:
+        if self.enabled and "roster" in self.state["stages"]:
+            entry = self.state["stages"]["roster"]
+            entry["artifacts"] = self.roster_artifacts(entry["report"])
+            entry["sha256"] = digest({k: v for k, v in entry.items() if k != "sha256"})
+            self.save()
+
     def roster_artifacts(self, _report: dict) -> dict:
         data = self.root / "data"
         result = {"workbook": workbook_hash(self.root / "proa_scraped.xlsx")}

@@ -33,6 +33,7 @@ class TeamPaletteTests(unittest.TestCase):
             lambda c: c["team"].update(colorsecondary="#12345678"),
             lambda c: c["team"].update(unknown="#123456"),
             lambda c: c["uniforms"]["home"]["names"].update(fill="#GGGGGG"),
+            lambda c: c["uniforms"]["home"].update(preview_number_background="alpha"),
             lambda c: c["court"].update(mode="silent"),
             lambda c: c["court"].update(lines=[255, 255, 255]),
             lambda c: c["court"].update(lines="alpha"),
@@ -84,6 +85,12 @@ class TeamPaletteTests(unittest.TestCase):
         value["team"]["colorsecondary"] = "#EEEEEE"
         self.assertEqual(palettes.validate(value)["team"]["colorprimary"], "#0f4281")
         self.assertEqual(palettes.validate(value)["team"]["colorsecondary"], "#EEEEEE")
+
+    def test_preview_background_accepts_rgb_on_all_uniform_variants(self):
+        value = config()
+        value["uniforms"]["home"]["preview_number_background"] = "#ABCDEF"
+        value["uniforms"]["alt"] = copy.deepcopy(value["uniforms"]["home"])
+        self.assertEqual(palettes.validate(value)["uniforms"]["alt"]["preview_number_background"], "#ABCDEF")
 
     def test_migration_preserves_all_uniform_controls_and_binary_files(self):
         with tempfile.TemporaryDirectory() as directory:

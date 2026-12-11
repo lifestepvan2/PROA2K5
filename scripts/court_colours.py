@@ -67,6 +67,9 @@ def recolour(source: bytes, arena: dict, controls: dict) -> tuple[bytes, dict]:
         24: {"asset": "s024.iff", "primary": [0, 2], "secondary": [17, 18],
              "supported": {"primary", "secondary"},
              "aprons": [(0x1110, 0, 3), (0x1128, 1, 3), (0x1140, 2, 3)]},
+        29: {"asset": "s002.iff", "primary": [0], "secondary": [16],
+             "supported": {"primary", "secondary"},
+             "aprons": [(0xFD0, 0, 2), (0xFE8, 1, 2)]},
     }
     alpha_profile = alpha_profiles.get(arena["slot"])
     paint = "paint" in controls

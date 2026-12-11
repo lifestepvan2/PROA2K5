@@ -36,7 +36,8 @@
         "outline1": "alpha",
         "outline2": "alpha"
       },
-      "number_variant": 4
+      "number_variant": 4,
+      "preview_number_background": "#292d3a"
     },
     "home": {
       "names": {
@@ -51,7 +52,8 @@
         "outline1": "alpha",
         "outline2": "alpha"
       },
-      "number_variant": 4
+      "number_variant": 4,
+      "preview_number_background": "#b0bdcd"
     }
   },
   "court": {

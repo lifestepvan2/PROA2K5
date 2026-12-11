@@ -1,10 +1,12 @@
 {
   "schema": 1,
   "team": {
-    "colorjersey1": "#004d9a",
-    "colorjersey2": "#212c53",
-    "colorui1": "#004d9a",
-    "colorui2": "#212c53"
+    "colorprimary": "#004281",
+    "colorsecondary": "#f0f0f0",
+    "colorjersey1": "#f0f0f0",
+    "colorjersey2": "#004281",
+    "colorui1": "#004281",
+    "colorui2": "#004281"
   },
   "uniforms": {
     "alt": {
@@ -15,47 +17,49 @@
         "outline2": "#F6F7F7"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#00412F",
-        "outline1": "#FFFFFF",
-        "outline2": "#61736B"
+        "mode": "recolour",
+        "fill": "#F0f0f0",
+        "outline1": "alpha",
+        "outline2": "alpha"
       }
     },
     "away": {
       "names": {
-        "mode": "palette",
-        "fill": "#F5F5F5",
+        "mode": "monochrome",
+        "fill": "#f0f0f0",
         "outline1": "#F5F5F5",
         "outline2": "#FFFFFF"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#E7E7E7",
-        "outline1": "#E7D8B1",
-        "outline2": "#E7A801"
+        "mode": "recolour",
+        "fill": "#F0f0f0",
+        "outline1": "alpha",
+        "outline2": "alpha"
       },
-      "number_variant": 0
+      "number_variant": 3,
+      "preview_number_background": "#273967"
     },
     "home": {
       "names": {
-        "mode": "palette",
-        "fill": "#184D37",
+        "mode": "monochrome",
+        "fill": "#004281",
         "outline1": "#356350",
         "outline2": "#F7F7F7"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#1B4936",
-        "outline1": "#526935",
-        "outline2": "#FDFBF6"
+        "mode": "recolour",
+        "fill": "#004281",
+        "outline1": "alpha",
+        "outline2": "alpha"
       },
-      "number_variant": 0
+      "number_variant": 3
     }
   },
   "court": {
-    "mode": "original",
-    "primary": "#005A41",
-    "secondary": "#003F2E",
-    "lines": "#FFFFFF"
+    "mode": "recolour",
+    "primary": "alpha",
+    "secondary": "alpha",
+    "lines": "#FFFFFF",
+    "midrange": "alpha"
   }
 }

@@ -99,8 +99,8 @@ def read_source(stream: BinaryIO, row: dict) -> tuple[bytes, bytes]:
     return body, decoded
 
 
-def expected_manifest(stream: BinaryIO, slots: Path) -> tuple[dict, dict[Path, bytes]]:
-    rows = inventory(stream)
+def expected_manifest(stream: BinaryIO, slots: Path, *, legacy: bool = False) -> tuple[dict, dict[Path, bytes]]:
+    rows = inventory(stream, legacy=True) if legacy else inventory(stream)
     sources = []
     originals = {}
     for row in rows:
@@ -123,7 +123,55 @@ def validate_manifest(workspace: Path, expected: dict) -> None:
     path = workspace_path(workspace, Path("manifest.json"))
     actual = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(actual, dict) or actual != expected:
+        raise ValueError("Workspace manifest/source or team-slot mapping differs; run lettering workspace export "
+                         "to migrate a compatible legacy workspace, or use a new workspace")
+
+
+def upgrade_legacy_manifest(stream: BinaryIO, workspace: Path, slots: Path,
+                            expected: dict, originals: dict[Path, bytes]) -> None:
+    path = workspace_path(workspace, Path("manifest.json"))
+    if not path.exists():
+        return
+    actual = json.loads(path.read_text(encoding="utf-8"))
+    if actual == expected:
+        return
+    legacy, old_originals = expected_manifest(stream, slots, legacy=True)
+    if actual != legacy:
         raise ValueError("Workspace manifest/source or team-slot mapping differs; use a new workspace and migrate edits explicitly")
+    old_assets = {palette_relative(row): row["asset"].removeprefix("sel") for row in legacy["sources"]}
+    new_assets = {palette_relative(row): row["asset"].removeprefix("sel") for row in expected["sources"]}
+    replacements = []
+    for relative, rgb in originals.items():
+        if old_assets.get(relative) == new_assets[relative]:
+            continue
+        current = workspace_path(workspace, relative)
+        backup = workspace_path(workspace, Path("_originals") / relative)
+        old = old_originals.get(relative)
+        if old is not None:
+            if read_palette(backup) != old:
+                raise ValueError(f"{backup}: original swatch backup changed")
+            if read_palette(current) != old:
+                raise ValueError(f"{current}: edited swatch belongs to a different NBA asset; "
+                                 "preserve it and restore its original before migrating")
+        elif current.exists() or backup.exists():
+            raise ValueError(f"{current}: unexpected existing swatch prevents safe migration")
+        replacements.append((current, backup, rgb))
+    defaults = colour_defaults(stream, expected["sources"])
+    controls = []
+    for relative, default in defaults.items():
+        current = workspace_path(workspace, relative)
+        config = team_palettes.validate(json.loads(current.read_text(encoding="utf-8")))
+        if "alt" in default["uniforms"] and "alt" not in config["uniforms"]:
+            config["uniforms"]["alt"] = default["uniforms"]["alt"]
+            controls.append((current, config))
+    for current, backup, rgb in replacements:
+        save_swatch(current, rgb)
+        save_swatch(backup, rgb)
+    for current, config in controls:
+        save_controls(current, config)
+    from workspace_images import replace
+    replace(path, (json.dumps(expected, indent=2) + "\n").encode("utf-8"))
+    print(f"Updated lettering workspace to native team IDs: {workspace}", flush=True)
 
 
 def save_swatch(path: Path, rgb: bytes) -> None:
@@ -172,7 +220,8 @@ def load_controls(workspace: Path, defaults: dict[Path, dict], create: bool = Fa
         if path.exists():
             try:
                 config = team_palettes.validate(json.loads(path.read_text(encoding="utf-8")))
-                if set(config["uniforms"]) != set(defaults[relative]["uniforms"]):
+                if (set(config["uniforms"]) - {"alt"} != set(defaults[relative]["uniforms"]) - {"alt"}
+                        or "alt" in defaults[relative]["uniforms"] and "alt" not in config["uniforms"]):
                     raise ValueError("Uniform variants differ from the source inventory")
             except ValueError as error:
                 raise ValueError(f"{path}: {error}") from error
@@ -185,12 +234,24 @@ def load_controls(workspace: Path, defaults: dict[Path, dict], create: bool = Fa
 
 
 def effective_palette(row: dict, decoded: bytes, rgb: bytes, controls: dict[Path, dict]) -> tuple[bytes, dict | None]:
-    settings = controls[colour_relative(row)]["uniforms"][row["variant"]][row["target"]]
+    config = controls[colour_relative(row)]
+    uniform = config["uniforms"][row["variant"]]
+    settings = uniform[row["target"]]
     if settings["mode"] == "palette":
         return import_rgb(decoded[-1024:], rgb), None
+    preview_background = None
+    if (row["surface"] == "preview" and row["target"] == "numbers"
+            and settings["mode"] == "recolour" and settings["fill"] != "alpha"
+            and any(settings[field] == "alpha" for field in ("outline1", "outline2"))):
+        team_field = "colorjersey2" if row["variant"] == "away" else "colorjersey1"
+        preview_background = uniform.get("preview_number_background", config["team"][team_field])
+        settings = {**settings, **{field: preview_background for field in ("outline1", "outline2")
+                                  if settings[field] == "alpha"}}
     palette, diagnostics = recolour(decoded, row["width"], row["height"], settings)
     return palette, {"nba_slot": row["nba_slot"], "variant": row["variant"],
-                     "target": row["target"], "settings": settings, **diagnostics}
+                     "target": row["target"], "settings": settings,
+                     **({"preview_number_background": preview_background} if preview_background else {}),
+                     **diagnostics}
 
 
 def export(source: Path, workspace: Path = DEFAULT_WS, slots: Path = DEFAULT_SLOTS) -> dict:
@@ -198,6 +259,7 @@ def export(source: Path, workspace: Path = DEFAULT_WS, slots: Path = DEFAULT_SLO
         manifest, originals = expected_manifest(stream, slots)
         manifest_path = workspace_path(workspace, Path("manifest.json"))
         if manifest_path.exists():
+            upgrade_legacy_manifest(stream, workspace, slots, manifest, originals)
             validate_manifest(workspace, manifest)
         for relative, rgb in originals.items():
             path = workspace_path(workspace, relative)
@@ -241,10 +303,12 @@ def validate_output(source: Path, output: Path, workspace: Path) -> Path:
 def prepare(stream: BinaryIO, workspace: Path, slots: Path, stats_year: int | None = None,
             skin_plan: Path | None = None, *, include_courts: bool = True,
             repack_archive: bool = False, texture_edits: list | None = None,
-            compose_skin: bool = False) -> tuple[list[tuple[int, bytes, bytes]], dict]:
+            compose_skin: bool = False, migrate_workspace: bool = False) -> tuple[list[tuple[int, bytes, bytes]], dict]:
     if compose_skin and texture_edits is None:
         raise ValueError("Decoded skin composition requires a texture intent collector")
     expected, originals = expected_manifest(stream, slots)
+    if migrate_workspace:
+        upgrade_legacy_manifest(stream, workspace, slots, expected, originals)
     validate_manifest(workspace, expected)
     edited = {}
     for relative, original in originals.items():
@@ -334,7 +398,7 @@ def build(source: Path, output: Path, workspace: Path = DEFAULT_WS, slots: Path 
           stats_year: int | None = None, skin_plan: Path | None = None) -> dict:
     output = validate_output(source, output, workspace)
     with source.open("rb") as stream:
-        patches, report = prepare(stream, workspace, slots, stats_year, skin_plan)
+        patches, report = prepare(stream, workspace, slots, stats_year, skin_plan, migrate_workspace=True)
         report["source"] = str(source.resolve())
         return publish_iso_copy(stream, output, patches, SOURCE_SHA256, ISO_SIZE, report,
                                 output.with_name(output.name + ".lettering.json"))
@@ -345,6 +409,7 @@ def reset(source: Path, workspace: Path, slots: Path, selected_slots: list[int])
         raise ValueError("Reset requires explicitly selected NBA slots in 0-29")
     with source.open("rb") as stream:
         expected, originals = expected_manifest(stream, slots)
+        upgrade_legacy_manifest(stream, workspace, slots, expected, originals)
         validate_manifest(workspace, expected)
         for relative, rgb in originals.items():
             if int(relative.parts[0]) in selected_slots:
@@ -353,8 +418,9 @@ def reset(source: Path, workspace: Path, slots: Path, selected_slots: list[int])
             if int(relative.parts[0]) in selected_slots:
                 current = team_palettes.load(workspace, int(relative.parts[0]))
                 for variant, settings in config["uniforms"].items():
-                    if "number_variant" in current["uniforms"][variant]:
-                        settings["number_variant"] = current["uniforms"][variant]["number_variant"]
+                    for field in ("number_variant", "preview_number_background"):
+                        if field in current["uniforms"][variant]:
+                            settings[field] = current["uniforms"][variant][field]
                 current["uniforms"] = config["uniforms"]
                 save_controls(workspace_path(workspace, relative), current)
         for row in expected["sources"]:

@@ -63,8 +63,9 @@ T_COUNT = 0x60
 T_NICK, T_ABBR, T_CITY_A, T_CITY_B = 0x48, 0x4C, 0x74, 0x7C
 T_STARTERS = 0x90
 T_UI_COLOURS = {"colorui1": 0x62, "colorui2": 0x65}
-ARENA_BASE, ARENA_STRIDE = 0xC8, 0x30  # venue table: name ptr, +8 venue city ptr, +0xC "sNNN" (NBA slot number) ptr
+ARENA_BASE, ARENA_STRIDE = 0xC8, 0x30  # venue table: name ptr, +8 city ptr, +0xC native "sNNN" id ptr
 A_NAME, A_CITY, A_ID = 0, 8, 0xC
+T_ASSET_ID = 0x50
 GAP = (0x6663C, 0x675DC)  # zero gap before the string pool
 POOL_MIN = 0x675DC
 FACE_CSV = ROOT / "data/texture_map/record_faces.csv"
@@ -173,6 +174,33 @@ class Payload:
 
     def free_bytes(self):
         return sum(e - s for s, e in self.free)
+
+
+def arena_assignments(pl, team_rows):
+    venue_rows = {}
+    for row in range(70):
+        tag = pl.str_at(ARENA_BASE + ARENA_STRIDE * row + A_ID)
+        if re.fullmatch(r"s\d{3}", tag):
+            if tag in venue_rows:
+                raise ValueError(f"Duplicate venue identifier {tag}")
+            venue_rows[tag] = row
+    assignments, report, notes = [], [], []
+    for team in team_rows:
+        name = team["arena"].strip()
+        if not name:
+            notes.append(f"{team['sheet']}: no arena in team metadata, keeping original")
+            continue
+        slot = team["nba_slot"]
+        team_id = pl.str_at(TEAM_BASE + slot * TEAM_STRIDE + T_ASSET_ID)
+        tag = "s" + team_id
+        if not re.fullmatch(r"s\d{3}", tag) or tag not in venue_rows:
+            raise ValueError(f"Slot {slot:03}: no venue for native team identifier {team_id!r}")
+        row = venue_rows[tag]
+        base = ARENA_BASE + ARENA_STRIDE * row
+        assignments.extend(((base + A_NAME, name), (base + A_CITY, team["city"])))
+        report.append({"slot": slot, "row": row, "sheet": team["sheet"],
+                       "old_arena": pl.str_at(base + A_NAME), "arena": name})
+    return assignments, report, notes
 
 
 def plan_colleges(pl, colleges):
@@ -638,30 +666,9 @@ def main():
         notes.append(f"Fantasy draft: {count} non-ProA players set to 50 in all 19 visible ratings; "
                      "hidden fields and auxiliary templates preserved.")
 
-    # home arenas: venue rows are keyed by the "sNNN" string (NBA team slot), not by row index
-    venue_row = {}
-    for r in range(70):
-        f = ARENA_BASE + ARENA_STRIDE * r + A_ID
-        if f + 4 > POOL_MIN:
-            break
-        try:
-            tag = pl.str_at(f)
-        except struct.error:
-            break
-        if re.fullmatch(r"s\d{3}", tag):
-            venue_row[int(tag[1:])] = r
-    arena_out = []
-    for tr in team_rows:
-        name = tr["arena"].strip()
-        if not name:
-            notes.append(f"{tr['sheet']}: no arena in {a.teams}, keeping original")
-            continue
-        row = venue_row[tr["nba_slot"]]
-        base = ARENA_BASE + ARENA_STRIDE * row
-        old = pl.str_at(base + A_NAME)
-        assignments.append((base + A_NAME, name))
-        assignments.append((base + A_CITY, tr["city"]))
-        arena_out.append({"slot": tr["nba_slot"], "row": row, "sheet": tr["sheet"], "old_arena": old, "arena": name})
+    arena_changes, arena_out, arena_notes = arena_assignments(pl, team_rows)
+    assignments.extend(arena_changes)
+    notes.extend(arena_notes)
 
     if not a.prepare_faces and (skin_plan is not None or any(row["skin_tone"] for row in player_rows)):
         import skin_tones

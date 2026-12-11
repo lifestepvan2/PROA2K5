@@ -1,10 +1,12 @@
 {
   "schema": 1,
   "team": {
-    "colorjersey1": "#b32013",
-    "colorjersey2": "#7897a8",
-    "colorui1": "#b32013",
-    "colorui2": "#7897a8"
+    "colorprimary": "#f7f7f7",
+    "colorsecondary": "#841425",
+    "colorjersey1": "#f7f7f7",
+    "colorjersey2": "#841425",
+    "colorui1": "#841425",
+    "colorui2": "#841425"
   },
   "uniforms": {
     "alt": {
@@ -23,39 +25,40 @@
     },
     "away": {
       "names": {
-        "mode": "palette",
-        "fill": "#FFFFFF",
-        "outline1": "#000000",
-        "outline2": "#FFFFFF"
-      },
-      "numbers": {
-        "mode": "palette",
-        "fill": "#E8E8E8",
-        "outline1": "#DFC8B1",
-        "outline2": "#C35E00"
-      },
-      "number_variant": 5
-    },
-    "home": {
-      "names": {
-        "mode": "palette",
-        "fill": "#611973",
+        "mode": "monochrome",
+        "fill": "#EEEEEE",
         "outline1": "#000000",
         "outline2": "#DFDFDF"
       },
       "numbers": {
-        "mode": "palette",
-        "fill": "#4D145A",
-        "outline1": "#69462E",
-        "outline2": "#D8D9D6"
+        "mode": "recolour",
+        "fill": "#EEEEEE",
+        "outline1": "alpha",
+        "outline2": "alpha"
       },
-      "number_variant": 5
+      "number_variant": 4,
+      "preview_number_background": "#1d1d1d"
+    },
+    "home": {
+      "names": {
+        "mode": "monochrome",
+        "fill": "#111111",
+        "outline1": "#000000",
+        "outline2": "#DFDFDF"
+      },
+      "numbers": {
+        "mode": "recolour",
+        "fill": "#111111",
+        "outline1": "alpha",
+        "outline2": "alpha"
+      },
+      "number_variant": 4
     }
   },
   "court": {
-    "mode": "original",
-    "primary": "#2F2E2F",
-    "secondary": "#2F2E2F",
-    "lines": "#FFFFFF"
+    "mode": "recolour",
+    "primary": "#841425",
+    "secondary": "#841425",
+    "lines": "#EEEEEE"
   }
 }

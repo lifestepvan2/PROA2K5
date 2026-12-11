@@ -240,6 +240,64 @@ class CourtColourTests(unittest.TestCase):
             with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "Slot 024: unexpected apron material"):
                 courts.recolour(bytes(unexpected), value, {**CONTROL, "primary": "alpha"})
 
+    def test_slot_029_full_hardwood_and_independent_colour_controls(self):
+        value = arena()
+        value.update(slot=29, asset="s002.iff", untextured_floor_material_indices=[0, 1],
+                     shared_floor_paint_material_indices=[], filled_circle_masks=[], line_masks=[])
+        value["materials"] = [{"index": i, "rgba_offset": 0x200 + i * 4, "rgba": [128, 128, 128, 255]}
+                              for i in range(17)]
+        value["materials"][0]["rgba"] = [69, 81, 122, 255]
+        value["plain_paint_parts"] = [{"material_index": 16,
+                                       "colour_streams": [{"format": "V4-5", "data_offset": 0x300, "count": 4}]}]
+        before = bytearray(0x1000)
+        before[0x200:0x244] = bytes([50, 60, 70, 221]) * 17
+        before[0x300:0x308] = bytes([7] * 8)
+        bindings = ((0xFD0, 0), (0xFE8, 1))
+        for offset, index in bindings:
+            struct.pack_into("<I", before, offset, index)
+        before = bytes(before)
+        value["decoded_sha256"] = courts.digest(before)
+        for primary_alpha in (False, True):
+            for secondary_alpha in (False, True):
+                controls = {**CONTROL, "primary": "alpha" if primary_alpha else CONTROL["primary"],
+                            "secondary": "alpha" if secondary_alpha else CONTROL["secondary"]}
+                result, _ = courts.recolour(before, value, controls)
+                for offset, index in bindings:
+                    self.assertEqual(struct.unpack_from("<I", result, offset)[0], 2 if primary_alpha else index)
+                expected_key = (before[0x240:0x243] + b"\0" if secondary_alpha
+                                else bytes.fromhex("987654ff"))
+                self.assertEqual(result[0x240:0x244], expected_key)
+                self.assertEqual(result[0x300:0x308], before[0x300:0x308] if secondary_alpha
+                                 else struct.pack("<H", 0xC210) * 4)
+        with self.assertRaisesRegex(ValueError, "verified original floor layout"):
+            courts.recolour(before + b"x", value, {**CONTROL, "secondary": "alpha"})
+        for offset, _ in bindings:
+            unexpected = bytearray(before)
+            struct.pack_into("<I", unexpected, offset, 3)
+            value["decoded_sha256"] = courts.digest(unexpected)
+            with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "Slot 029: unexpected apron material"):
+                courts.recolour(bytes(unexpected), value, {**CONTROL, "primary": "alpha"})
+
+    @unittest.skipUnless(ISO.is_file(), "pristine ISO not available")
+    def test_slot_029_full_hardwood_preserves_other_original_scene_data(self):
+        value = courts.source_catalogue()["arenas"][29]
+        with ISO.open("rb") as stream:
+            stream.seek(value["asset_offset"] + value["chunk_offset"] + 32)
+            before = decode(stream.read(value["stored"]), value["system"] + value["video"])[0]
+        controls = {"mode": "recolour", "primary": "alpha", "secondary": "alpha", "lines": "#FFFFFF"}
+        after, _ = courts.recolour(before, value, controls)
+        without_alpha, _ = courts.recolour(before, value, {**controls, "primary": "#45517A",
+                                                           "secondary": "#071A32"})
+        for offset in (0xFD0, 0xFE8):
+            self.assertEqual(struct.unpack_from("<I", after, offset)[0], 2)
+        key = value["materials"][16]["rgba_offset"]
+        self.assertEqual(after[key:key + 4], before[key:key + 3] + b"\0")
+        allowed = {0xFD0, 0xFE8} | set(range(key, key + 4))
+        for part in value["plain_paint_parts"]:
+            for stream in part["colour_streams"]:
+                allowed.update(range(stream["data_offset"], stream["data_offset"] + 2 * stream["count"]))
+        self.assertTrue(all(a == b or i in allowed for i, (a, b) in enumerate(zip(after, without_alpha))))
+
     def test_slot_016_black_line_vertices_use_selected_colour_without_changing_alpha(self):
         value = arena()
         value.update(slot=16, asset="s016.iff")

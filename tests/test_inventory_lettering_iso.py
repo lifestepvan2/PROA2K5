@@ -22,6 +22,18 @@ def resource(name: str, compressed: bool = False, width: int = 1024) -> bytes:
 
 
 class LetteringInventoryTests(unittest.TestCase):
+    def test_real_inventory_uses_team_ids_and_includes_bobcats(self):
+        from inventory_lettering_iso import inventory
+        iso = Path(r"C:\Tools\isos\ESPN NBA 2K5 (Europe).iso")
+        if not iso.is_file():
+            self.skipTest("pristine ISO not available")
+        with iso.open("rb") as stream:
+            rows = inventory(stream)
+        for slot, team_id in ((1, 28), (2, 31), (28, 29), (29, 2)):
+            assets = {row["asset"] for row in rows if row["nba_slot"] == slot}
+            self.assertIn(f"uh{team_id:03}.iff", assets)
+            self.assertIn(f"seluh{team_id:03}.iff", assets)
+
     def test_hash_matches_runtime_and_archive_identities(self):
         self.assertEqual(asset_hash("seluh020.iff"), 0x0F1821E5)
         self.assertEqual(asset_hash("SELUA015.IFF"), 0x43D4368F)
