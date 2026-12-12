@@ -20,6 +20,7 @@ LOGO_ID0 = 38
 FLIPCHIP = re.compile(r"(\d{3})_flipchip_00")
 STUDIO_ATLAS_ID = "217648db"
 TITLE_SHEET_ID = "ea06148d"
+TITLE_DISPLAY_ASPECT = (16, 9)
 
 
 def assignments(indices: list[int], fixed: dict[int, int], teams: list[int]) -> dict[int, int]:
@@ -117,8 +118,13 @@ def title_sheet(teams: list[int], logo_dir: Path) -> Image.Image:
         draw.line((0, y, 511, y), fill=(shade, shade, min(255, shade + 1), 255))
     for index, team in enumerate(teams):
         x, y = 30 + index % 6 * 78, 132 + index // 6 * 89
+        # The square sheet is stretched to 16:9 on screen; fit in display space
+        # before squeezing the logo back into texture coordinates.
         logo = ImageOps.contain(load_logo(logo_dir / f"{LOGO_ID0 + team}.png"),
-                                (72, 80), method=Image.Resampling.LANCZOS)
+                                (72 * TITLE_DISPLAY_ASPECT[0] // TITLE_DISPLAY_ASPECT[1], 80),
+                                method=Image.Resampling.LANCZOS)
+        logo = logo.resize((max(1, round(logo.width * TITLE_DISPLAY_ASPECT[1] / TITLE_DISPLAY_ASPECT[0])),
+                            logo.height), Image.Resampling.LANCZOS)
         left, top = x + (72 - logo.width) // 2, y + (80 - logo.height) // 2
         shadow = Image.new("L", sheet.size)
         shadow.paste(logo.getchannel("A"), (left + 2, top + 3))

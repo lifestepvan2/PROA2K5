@@ -130,9 +130,26 @@ class PropagateLogosTests(unittest.TestCase):
                 self.assertEqual(sheet.getpixel((x, y)), colour)
                 self.assertEqual(sheet.getpixel((x, 80)), sheet.getpixel((0, 80)))
                 self.assertEqual(sheet.getpixel((x, 435)), sheet.getpixel((0, 435)))
-            self.assertLess(sheet.getpixel((66, 194))[0], sheet.getpixel((0, 194))[0])
+            self.assertLess(sheet.getpixel((66, 209))[0], sheet.getpixel((0, 209))[0])
             with self.assertRaisesRegex(ValueError, "18 distinct"):
                 logos.title_sheet(list(range(19)), root)
+
+    def test_title_logos_keep_source_aspect_after_16_9_display_stretch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for team, size in enumerate(((40, 40), (80, 40), (40, 80))):
+                Image.new("RGBA", size, (255, 0, 0, 255)).save(root / f"{38 + team}.png")
+            sheet = logos.title_sheet([0, 1, 2], root)
+            for index, expected in enumerate((1, 2, .5)):
+                x = 30 + index * 78
+                tile = sheet.crop((x, 132, x + 72, 212))
+                green = tile.getchannel("G")
+                mask = Image.eval(green, lambda value: 255 if value == 0 else 0)
+                bounds = mask.getbbox()
+                self.assertIsNotNone(bounds)
+                width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
+                self.assertAlmostEqual(width * 16 / (height * 9), expected, delta=.04)
+                self.assertEqual(tile.getpixel((36, 40)), (255, 0, 0, 255))
 
 if __name__ == "__main__":
     unittest.main()

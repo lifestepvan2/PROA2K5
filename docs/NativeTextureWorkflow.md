@@ -115,6 +115,8 @@ collage (`217648db`), the 512x512 title logo sheet (`ea06148d`), and the `pNNN.i
 `franchise.iff/NNN_mlogo` masters for ProA teams. Back up any manual edits first.
 The title sheet places up to 18 distinct ProA logos with soft shadows in the
 middle three rows of a six-column grid, leaving the top and bottom rows empty.
+It pre-compresses logos horizontally for the observed 16:9 screen stretch, so
+their rendered proportions match the source logos.
 The latter two families receive the full logo, centered with transparency and
 its aspect ratio preserved. Their numbered names use native team IDs, not
 necessarily roster slots; unassigned NBA and special teams are left unchanged.
