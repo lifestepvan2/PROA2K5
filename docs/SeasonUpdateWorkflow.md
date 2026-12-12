@@ -592,6 +592,8 @@ schema-v2 archive. The card is written only when explicitly requested.
 Labels use season start years: 2026/2027 displays 2026. Years Pro becomes the
 contiguous history span, including gaps; zero-game gaps are hidden by the
 game. The ISO stage automatically adds the matching season-label anchor.
+The loading screen samples home players with games in the previous season;
+if none qualify, it falls back to the original highest-rated player.
 See the [verified format and rounding limits](roster_payload_format.md#historical-player-statistics).
 
 ### ISO-first roster deployment

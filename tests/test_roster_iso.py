@@ -118,8 +118,10 @@ class RosterIsoTests(unittest.TestCase):
         data = bytearray(self.payload)
         data[0x64F4 + 0x58] = 77
         initialization = (roster.HISTORY_INIT_OFFSET, bytes.fromhex("98e9050c"), bytes(4))
+        selection = (roster.LOADING_SELECTOR_OFFSET, bytes.fromhex("01000000"), bytes.fromhex("02000000"))
         with patch.object(roster, "read_source", return_value=self.disc), \
-                patch.object(roster, "history_initialization_patch", return_value=initialization):
+                patch.object(roster, "history_initialization_patch", return_value=initialization), \
+                patch.object(roster, "loading_selector_patch", return_value=selection):
             patches, report = roster.prepare(io.BytesIO())
             self.assertEqual(patches, [])
             self.assertEqual(report["baseline_sha256"], digest(self.payload))
@@ -127,10 +129,11 @@ class RosterIsoTests(unittest.TestCase):
                 path = Path(directory) / "payload.bin"
                 path.write_bytes(data)
                 patches, report = roster.prepare(io.BytesIO(), path)
-        self.assertEqual(patches, [(roster.ISO_OFFSET, self.disc, roster.encode(self.disc, bytes(data))), initialization])
+        self.assertEqual(patches, [(roster.ISO_OFFSET, self.disc, roster.encode(self.disc, bytes(data))),
+                                   initialization, selection])
         self.assertEqual(report["payload_sha256"], digest(data))
         self.assertEqual(report["changed_bytes"], 1)
-        self.assertEqual(report["elf_crc_delta"], 0x0C05E998)
+        self.assertEqual(report["elf_crc_delta"], 0x0C05E998 ^ 3)
 
     def test_only_verified_startup_cleanup_call_is_disabled(self):
         data = bytearray(roster.HISTORY_INIT_OFFSET + 0x40)
@@ -141,6 +144,21 @@ class RosterIsoTests(unittest.TestCase):
         data[start] ^= 1
         with self.assertRaisesRegex(ValueError, "initialization code"):
             roster.history_initialization_patch(io.BytesIO(data))
+
+    def test_loading_selector_requires_original_code_and_checks_previous_season(self):
+        data = bytearray(roster.LOADING_SELECTOR_OFFSET + len(roster.LOADING_SELECTOR_CONTEXT))
+        start = roster.LOADING_SELECTOR_OFFSET
+        data[start:] = roster.LOADING_SELECTOR_CONTEXT
+        offset, before, after = roster.loading_selector_patch(io.BytesIO(data))
+        self.assertEqual(offset, start)
+        self.assertEqual(before, roster.LOADING_SELECTOR_CONTEXT)
+        words = struct.unpack("<18I", after)
+        self.assertEqual(words[:4], (0x02002025, 0x24050000, 0x0C08E364, 0x24060001))
+        self.assertEqual(words[-2:], (0x5600FFF0, 0x02002025))
+        self.assertEqual(after[0x10:0x40], before[0x10:0x40])
+        data[start + 0x20] ^= 1
+        with self.assertRaisesRegex(ValueError, "selection code"):
+            roster.loading_selector_patch(io.BytesIO(data))
 
 
 if __name__ == "__main__":

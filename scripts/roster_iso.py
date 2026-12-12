@@ -20,6 +20,12 @@ HISTORY_INIT_CONTEXT = bytes.fromhex(
     "64c3060c00000000a6d7060c00000000e2aa060c00000000aec0060c00000000"
     "98e9050c000000008700023c01000424dce6422409000324"
 )
+LOADING_SELECTOR_OFFSET = 0x2ADBA0
+LOADING_SELECTOR_CONTEXT = bytes.fromhex(
+    "040005960000000020610c0cb48c043408004010506464263c15040c01003126"
+    "3c1002003f1002001b005100101800000a90030256fa050c2d2000022d804000"
+    "f1ff005604000596"
+)
 
 
 def history_initialization_patch(stream: BinaryIO) -> tuple[int, bytes, bytes]:
@@ -29,6 +35,20 @@ def history_initialization_patch(stream: BinaryIO) -> tuple[int, bytes, bytes]:
     # Skip only the startup call that deletes the current season. The same
     # routine's franchise/season-rollover callers remain unchanged.
     return HISTORY_INIT_OFFSET, struct.pack("<I", 0x0C05E998), bytes(4)
+
+
+def loading_selector_patch(stream: BinaryIO) -> tuple[int, bytes, bytes]:
+    stream.seek(LOADING_SELECTOR_OFFSET)
+    if stream.read(len(LOADING_SELECTOR_CONTEXT)) != LOADING_SELECTOR_CONTEXT:
+        raise ValueError("Unexpected loading-screen player selection code")
+    replacement = bytearray(LOADING_SELECTOR_CONTEXT)
+    # Query field 0 (games played) one season before Years Pro; preserve the
+    # stock reservoir sampling and highest-rated fallback if none are eligible.
+    for offset, word in ((0x00, 0x02002025), (0x04, 0x24050000),
+                         (0x08, 0x0C08E364), (0x0C, 0x24060001),
+                         (0x40, 0x5600FFF0), (0x44, 0x02002025)):
+        struct.pack_into("<I", replacement, offset, word)
+    return LOADING_SELECTOR_OFFSET, LOADING_SELECTOR_CONTEXT, bytes(replacement)
 
 
 def read_source(stream: BinaryIO) -> bytes:
@@ -120,6 +140,7 @@ def prepare(stream: BinaryIO, payload: Path | None = None) -> tuple[list[tuple[i
     original = read_source(stream)
     base = baseline(original)
     initialization = history_initialization_patch(stream)
+    selection = loading_selector_patch(stream)
     report = {
         "asset": ASSET, "iso_offset": ISO_OFFSET, "disc_size": DISC_SIZE,
         "baseline_sha256": digest(base), "original_sha256": DISC_SHA256,
@@ -129,15 +150,24 @@ def prepare(stream: BinaryIO, payload: Path | None = None) -> tuple[list[tuple[i
             "replacement": initialization[2].hex(),
             "scope": "Preserve embedded current-season histories during default-roster startup only",
         },
+        "loading_selector": {
+            "iso_offset": selection[0], "original": selection[1].hex(),
+            "replacement": selection[2].hex(),
+            "scope": "Random home player with previous-season games; original fallback if none",
+        },
     }
     if payload is None:
         return [], report
     data = payload.read_bytes()
     replacement = encode(original, data)
+    elf_delta = 0
+    for _, before, after in (initialization, selection):
+        for (old,), (new,) in zip(struct.iter_unpack("<I", before), struct.iter_unpack("<I", after)):
+            elf_delta ^= old ^ new
     report.update({
         "payload_sha256": digest(data), "patched_sha256": digest(replacement),
         "changed_bytes": sum(a != b for a, b in zip(original, replacement)),
-        "elf_crc_delta": int.from_bytes(initialization[1], "little"),
+        "elf_crc_delta": elf_delta,
     })
     patches = [(ISO_OFFSET, original, replacement)] if original != replacement else []
-    return [*patches, initialization], report
+    return [*patches, initialization, selection], report

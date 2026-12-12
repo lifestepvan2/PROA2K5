@@ -50,11 +50,22 @@ verified startup `jal` (`0x0C05E998`) with a NOP, checking its surrounding
 instructions first. Other callers, including the season-rollover call at
 EE `0x2DB7A0`, are left unchanged; this is not a global statistics-delete patch.
 
-The startup instruction's XOR delta and the year-label instruction's delta share
-one compensation word in the previously verified nonloaded ELF padding at
-ISO `0x900FC`. The composed patch keeps PCSX2 CRC `CA37B42E`; a 2026 build
-uses compensation word `0x0C05E9B6`. Standalone visual-only year patching
-still uses only its own year delta.
+The startup, loading-player selection and year-label instruction XOR deltas
+share one compensation word in the previously verified nonloaded ELF padding
+at ISO `0x900FC`, preserving PCSX2 CRC `CA37B42E`. Standalone visual-only
+year patching still uses only its own year delta.
+
+The loading-screen player selector at EE `0x31DA60` samples the home roster.
+The original screen displays the **previous** season, not the current season:
+for example, Gardner's 12.2 PPG / 5.2 RPG / 0.4 BPG matches his 2025/26
+history, while players with no 2025/26 ProA games show dashes. The combined
+roster ISO build replaces its candidate test at ISO `0x2ADBA0` with the game's
+history lookup for GP at `Years Pro - 1`. It randomly samples players with
+nonzero GP for that season; if none qualify, it retains the game's highest-rated
+player fallback. The history, current-season stats and gameplay lineup are not
+modified. Percentages can still show dashes when a qualifying player has no
+attempts. This selector change requires a fresh ISO boot; it has not yet been
+confirmed visually in game.
 
 `scripts/season_iso.py` composes this patch with the existing lettering/court/year/
 skin patches, rejects overlaps, and publishes one fully verified new image with a

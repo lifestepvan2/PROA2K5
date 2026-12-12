@@ -5,15 +5,15 @@ slot,old_nick,old_abbr,old_city,nick,abbr,city,sheet,players,colorui1,colorui2
 15,Lakers,LAL,Los Angeles,BG,GOE,Goettingen,Gottingen,11,#551974,#551974
 16,Magic,ORL,Orlando,Knights,KIR,Kirchheim,Knights Kirchheim,14,#fed400,#1a171b
 17,Mavericks,DAL,Dallas,Eisbaeren,BRE,Bremerhaven,Bremerhaven,16,#2d3648,#2d3648
-18,Nets,NJ,New Jersey,EPG Baskets,KOB,Koblenz,Koblenz,15,#025640,#025640
+18,Nets,NJ,New Jersey,EPG Baskets,KOB,Koblenz,Koblenz,13,#025640,#025640
 19,Nuggets,DEN,Denver,46ers,GIE,Giessen,46ers,13,#cf0000,#cf0000
 20,Pacers,IND,Indiana,Merlins,CRA,Crailsheim,Crailsheim Merlins,14,#0f4281,#0f4281
 21,Pistons,DET,Detroit,Falcons,NUE,Nuernberg,Falcons,17,#b51514,#000000
 22,Raptors,TOR,Toronto,Baskets,PAD,Paderborn,Paderborn,12,#ac1010,#ac1010
 23,Rockets,HOU,Houston,Miners,ESS,Essen,Essen,12,#242424,#242424
-24,Sonics,SEA,Seattle,Lions,KAR,Karlsruhe,LIONS,14,#004281,#004281
-25,Spurs,SA,San Antonio,RheinStars,KOE,Koeln,Koln,14,#e61919,#e61919
-26,Suns,PHX,Phoenix,SBB,WOL,Wolmirstedt,Wolmirstedt,16,#841425,#841425
+24,Sonics,SEA,Seattle,Lions,KAR,Karlsruhe,LIONS,13,#004281,#004281
+25,Spurs,SA,San Antonio,RheinStars,KOE,Koeln,Koln,15,#e61919,#e61919
+26,Suns,PHX,Phoenix,SBB,WOL,Wolmirstedt,Wolmirstedt,13,#841425,#841425
 27,T'Wolves,MIN,Minnesota,Tigers,TUE,Tuebingen,Tubingen,17,#fdc300,#fdc300
 28,Warriors,GS,Golden State,Academics,HEI,Heidelberg,Heidelberg,15,#f2f1de,#00355e
 29,Wizards,WAS,Washington,VfL,BOC,Bochum,Stars Bochum,14,#00417e,#00417e
