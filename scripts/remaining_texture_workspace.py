@@ -8,8 +8,10 @@ independent of PCSX2 filenames; original dumps are only initial-migration eviden
 """
 import argparse
 import collections
+import hashlib
 import json
 import re
+import sqlite3
 import struct
 from contextlib import closing
 from pathlib import Path
@@ -19,12 +21,52 @@ from PIL import Image
 import texture_iso_workspace as native
 import uniform_iso_workspace as uniforms
 import uniform_labels
-from texture_catalogue import TEXTURE_KINDS, descriptors, open_catalogue, pixel_digest, resolve_names, texture_images
+from texture_catalogue import (TEXTURE_KINDS, add_resource, create_database, descriptors, open_catalogue,
+                               pixel_digest, resolve_names, texture_images)
 
 MANIFEST = "_iso_textures.json"
 POLICY = "_iso_migration.json"
 ARENA = re.compile(r"s(\d{3})(n?)\.iff")
 PLAYER = re.compile(r"p(\d+)([ha])(2?)\.iff")
+HAIR_ASSET = "cc75b6d5"
+HAIR_SHA256 = "aa072cb1b9d25eb42a94290f0ceefc5422408f0efb4b2980aa26406db531e63c"
+HAIR_GAPS = {0x1bff0: 0x2000, 0x4e6b0: 0x3000, 0x7e8e0: 0x2000, 0xc6670: 0x3000,
+             0xfad30: 0x2000, 0x135d10: 0x3000, 0x177180: 0x2000, 0x1b2160: 0x3000}
+HAIR_COUNT = 112
+
+
+def created_hair_resources(stream, asset: dict) -> list[dict]:
+    stream.seek(asset["iso_offset"])
+    data = stream.read(asset["asset_size"])
+    if len(data) != asset["asset_size"] or hashlib.sha256(data).hexdigest() != HAIR_SHA256:
+        raise ValueError("Created hair package fingerprint mismatch")
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.row_factory = sqlite3.Row
+        create_database(connection)
+        pos = ordinal = 0
+        while pos < len(data):
+            if pos in HAIR_GAPS:
+                end = pos + HAIR_GAPS[pos]
+                if end > len(data) or any(data[pos:end]):
+                    raise ValueError("Invalid created hair package padding")
+                pos = end
+            if pos + 32 > len(data):
+                raise ValueError("Truncated created hair resource header")
+            header = struct.unpack_from("<4s7I", data, pos)
+            kind, stored, system, video, sentinel = header[:5]
+            end = pos + 32 + stored
+            if (kind != b"TXTR" or not stored or stored != system + video
+                    or sentinel == 0xFEEDBEEF or end > len(data)):
+                raise ValueError(f"Invalid created hair resource at {pos:#x}")
+            add_resource(connection, HAIR_ASSET, ordinal, header, pos, data[pos + 32:end])
+            pos, ordinal = end, ordinal + 1
+        if ordinal != HAIR_COUNT:
+            raise ValueError(f"Expected {HAIR_COUNT} created hair resources, found {ordinal}")
+        rows = [dict(row) for row in connection.execute("SELECT * FROM resources ORDER BY ordinal")]
+        if any(row["status"] != "inventoried" or not re.fullmatch(r"hair[0-9]{4}b?", row["name"])
+               for row in rows):
+            raise ValueError("Created hair package contains unsupported resources")
+        return [{**asset, **row} for row in rows]
 
 
 def load_manifest(workspace: Path) -> dict:
@@ -66,6 +108,8 @@ def location(asset: str, scene: str, texture: str, kind: str) -> tuple[Path, str
                 "players", None)
     if asset == "hash:35cb8d72":
         return Path("players") / "portraits", "portraits", None
+    if asset == f"hash:{HAIR_ASSET}":
+        return Path("unresolved") / "hair", "unresolved", None
     if kind == "FONT":
         return Path("interface") / "fonts", "fonts", None
     if any(word in asset for word in ("frontend", "global", "title", "menu", "load", "replay", "franchise")):
@@ -172,6 +216,22 @@ def export(source: Path, workspace: Path = native.DEFAULT_WS,
             ORDER BY a.entry_index,r.ordinal
         """
         resources = [dict(row) for row in connection.execute(query, TEXTURE_KINDS)]
+        if scope == "all" and int(HAIR_ASSET, 16) in entries:
+            hair = [row for row in resources if row["asset_hash"] == HAIR_ASSET]
+            if not hair:
+                raise ValueError("Texture catalogue is missing the created hair package")
+            asset = {key: hair[0][key] for key in ("asset", "entry_index", "iso_offset", "asset_size")}
+            if entries[int(HAIR_ASSET, 16)] != (asset["iso_offset"], asset["asset_size"]):
+                raise ValueError("Created hair catalogue archive identity changed")
+            complete_hair = created_hair_resources(stream, asset)
+            for row in hair:
+                ordinal = row["ordinal"]
+                if (ordinal >= len(complete_hair) or
+                        any(row[key] != complete_hair[ordinal][key] for key in
+                            ("kind", "name", "chunk_offset", "stored", "system", "video",
+                             "scratch", "compressed", "stored_sha256"))):
+                    raise ValueError("Created hair catalogue resources do not match the source")
+            resources = [row for row in resources if row["asset_hash"] != HAIR_ASSET] + complete_hair
         for row in resources:
             row["asset"] = names.get(int(row["asset_hash"], 16), row["asset"])
         resources.sort(key=lambda row: (not bool(ARENA.fullmatch(row["asset"])), row["entry_index"], row["ordinal"]))

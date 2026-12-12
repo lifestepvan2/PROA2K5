@@ -332,7 +332,12 @@ packed input points; Uzoma's is `hihead0507.iff` / `hair06_mat`, part 0, with
 executable's binding table associates all three low materials and all 25
 high hair materials with a texture named `hair`. The exact generated texture
 instance, UV interpretation and colour treatment remain to be traced; the
-SCNE has no embedded video texture.
+SCNE has no embedded video texture. At EE `0x192090..0x1920F8`, the created
+appearance path formats `hair%02d%02d` using `+0x70` as the first argument
+and nonzero `+0x61 - 1` as the second, and submits that source to the texture
+composition path. Thus colour 3 and selector 5 select `hair0304`, not
+`hair0305`. The archive additionally contains four `hairCC04b` sources, whose
+runtime use is not established.
 
 For offline inspection of the original Europe ISO:
 

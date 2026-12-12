@@ -5,8 +5,29 @@
 3. Run `python build.py` to build the portable ISO from
    `C:\Tools\isos\ESPN NBA 2K5 (Europe).iso`.
 
-The output is `C:\Tools\isos\proa2k5_<build-id>.iso`; existing outputs are
-not overwritten. The build applies portrait and model-local skin generation,
+The outputs are `C:\Tools\isos\proa2k5_<build-id>.iso` and the matching
+`proa2k5_<build-id>_fdvdb.iso` DVD image. Existing outputs are not overwritten.
+The second image uses FreeDVDBoot + ESR; a disc prepared this way was confirmed
+working on the user's PS2 Slim. Burn it as an image to DVD-R, finalize and
+verify, and set the console language to English. Other consoles and game builds
+still need hardware validation.
+
+The boot image requires the external EDP patcher at
+`C:\Tools\ESR-Disc-Patcher`, clean and checked out at the tested revision.
+Install once if missing:
+
+```powershell
+git clone https://github.com/Dougwan/ESR-Disc-Patcher.git C:\Tools\ESR-Disc-Patcher
+git -C C:\Tools\ESR-Disc-Patcher checkout --detach 010b4f961dcbe3fe7aa80f6ee5493e0118fbe178
+```
+
+The normal ISO remains available separately. Its verified hash, the second
+image's hash, and patcher revision are recorded in the `.boot.json` sidecar;
+the build checks payload hashes and confirms all other ISO bytes are unchanged.
+If patching fails, the normal ISO remains and no card is written. Use
+`python build.py --no-boot-iso` to build only the normal ISO without EDP.
+
+The build applies portrait and model-local skin generation,
 including the automatic light reserve; explicit Skin Tone overrides take
 precedence. Manual jerseys remain protected. The title build ID is stamped only
 in the ISO. The ID hashes the ISO creation timestamp rather than the payload;
@@ -67,11 +88,11 @@ matches; dependent stages refresh when their inputs or outputs change.
 Cache metadata lives in Git-ignored `cache\build\preparation.json` and is
 disposable. Invalid metadata is reported and rebuilt. Concurrent builds are
 refused while shared preparation artifacts are in use, including publication
-and optional card export; a failed cached refresh cannot reuse its old entry.
+boot image creation and optional card export; a failed cached refresh cannot reuse its old entry.
 
 **ISO assembly is never skipped:** every build still applies current native
 textures and settings, validates the pristine source and output, and publishes
-a new ISO with a new build ID. Preparation reuse accelerates texture-only
+a new ISO with a new build ID and, by default, its boot-ready copy. Preparation reuse accelerates texture-only
 iteration, not the unavoidable ISO copy/hash work.
 
 ### Stats-driven rating balance
@@ -87,6 +108,8 @@ The stages are intentionally separate:
 1. **Membership:** keep up to 17 players, dropping the fewest current-season
    seconds first, then the youngest on ties. Seconds are read from
    `history.seasons[season].totals.SEC`. Calibration uses the retained roster.
+   The scraper reparses cached team HTML each run and includes only the site's
+   current-roster table, not its separate arrivals and departures lists.
 2. **Team strength:** parse completed regular-season (`HR`) fixtures from the
    cached team pages. Cup games and pending results are excluded, and game
    counts and points must match the published team totals. Rank by win
@@ -127,16 +150,16 @@ Tune the named constants at the top of `scripts/proa_rating_model.py`, not
 `scripts/proa_attr_model.py`. The calibrator does not allocate fixed positional
 quotas or identify individual players by name.
 
-**Hard acceptance validation runs on the baseline, before shooting.** It checks
+**Acceptance checks run on the baseline, before shooting.** They check
 65..95 bounds, at most 15 players strictly above 90, rotation and youth limits,
 and team calibration. For league exports (six or more teams), it also checks a
 79..81 median and positional means within two points. Once all teams have 11+
-games, the top two MPG players on each top-third team must reach 85.
-A team without anyone above 80 produces a warning (the soft requirement).
-Hard failures abort publication with an explicit calibration error. Future
-rosters that fail these checks need reviewed tuning, not hidden fallback ratings.
-The same checks are reported again after shooting, but departures produce
-explicit warnings, not a second fit or publication failure. Final OVR may
+games, they check whether the top two MPG players on each top-third team reach 85.
+A team without anyone above 80 also produces a warning. Failed acceptance
+checks produce explicit warnings and do not abort publication; review them when
+tuning future rosters. Invalid input and infeasible team budgets still raise
+errors. The same checks are reported again after shooting, without a second fit
+or publication failure. Final OVR may
 therefore exceed 95 or move beyond the original team-average/youth bands.
 
 #### Shooting post-pass
@@ -188,7 +211,7 @@ not compatible with OVR-first generation. An alternate positional output path
 can be supplied to `scrape.py` to preview without replacing the main workbook.
 The optional JSON report's top-level summaries, `player_ratings[*].predicted`
 and `checks` describe the shooting-adjusted attributes, before manual overrides.
-`baseline` retains the strict pre-shooting acceptance report. Each final player
+`baseline` retains the pre-shooting acceptance report. Each final player
 entry also has `baseline_predicted`, `overall_delta` and `shooting`, including
 before/after attributes, source seasons, exact attempts/percentages, unrounded
 lookup ratings, blend weights and reasons for retaining baseline values.
@@ -285,9 +308,23 @@ workbook columns. An optional `Overall` column sets a target as described below;
 add a column headed exactly `Overall` to the `Overrides` sheet if it is missing.
 `Team` is ignored for matching
 and never transfers a player; overrides follow IDs across clubs/seasons.
-The existing CSV values were migrated without changing their meaning; automation
-never appends to or rewrites this file. `--overrides` also accepts an explicit
+The existing CSV values were migrated without changing their meaning.
+`--overrides` also accepts an explicit
 legacy CSV, but the default season workflow reads the XLSX only.
+
+To append entries for players missing from the overrides workbook, after the
+scraper has finished writing the roster workbook:
+
+```powershell
+python scripts\sync_overrides.py
+```
+
+The script matches `ProA ID`, retains all existing rows (including former
+players), and adds new rows with team, first name, last name and position from
+the roster. **Names and position are active overrides**, not informational
+labels; they will replace later scraped values until edited or cleared. Team
+remains informational. Use `--workbook` and `--overrides` to select other paths.
+Close the workbook in Excel first.
 
 The `Enumerations` sheet contains a pair of columns per dropdown: the raw value
 and its display label. To add an option, append both cells immediately below
@@ -608,7 +645,9 @@ sources together; names remain independent. Artist edits are never overwritten o
 derived automatically from the independent jersey/UI settings. Existing output ISOs are refused.
 The source remains untouched and an adjacent `.season.json` records roster and visual
 patch fingerprints plus full source/output hashes. All changes are composed against the
-same pristine source and published once; never chain patchers over previous outputs.
+same pristine source and published once; the separately verified FreeDVDBoot
+copy is the only post-publication patch. Never use a previous output as the
+source for a season build.
 Final roster storage and all patch overlaps are validated before publication.
 Archive repacking pools native package sectors without changing filesystem
 extents or image size. Runtime review remains pending; see the batched

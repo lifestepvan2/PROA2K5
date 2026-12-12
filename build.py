@@ -12,6 +12,7 @@ import portrait_iso
 import season_iso
 import skin_tones
 import texture_iso_workspace
+import bootable_iso
 from build_cache import BuildCache
 
 SOURCE = Path(r"C:\Tools\isos\ESPN NBA 2K5 (Europe).iso")
@@ -106,6 +107,8 @@ def main() -> None:
                         help="keep inherited NBA/legend ratings instead of resetting their visible attributes to 50")
     parser.add_argument("--no-cache", action="store_true",
                         help="rerun all preparation stages; native texture encoding caches remain enabled")
+    parser.add_argument("--no-boot-iso", action="store_true",
+                        help="skip the secondary FreeDVDBoot DVD image")
     args = parser.parse_args()
     years = args.season.split("_")
     if (len(years) != 2 or not all(len(year) == 4 and year.isdecimal() for year in years)
@@ -124,17 +127,22 @@ def main() -> None:
         if not (workspace / filename).is_file():
             parser.error(f"Missing native workspace manifest: {workspace / filename}")
     try:
+        if not args.no_boot_iso:
+            bootable_iso.check_patcher()
         with BuildCache(ROOT, workspace, SOURCE, args.season, not args.keep_non_proa_ratings,
                         enabled=not args.no_cache) as cache:
             prepare_assets(cache, rematch_faces=args.rematch_faces)
             report = season_iso.build_named(SOURCE, OUTPUT_DIR, ROSTER, palettes, stats_year=int(years[0]),
                                             skin_plan=skin_tones.PLAN, texture_workspace=workspace,
                                             basic_meshes=args.basic_meshes)
+            print(f"\nBuilt {report['output']} (build 0x{report['build_id']['value']})", flush=True)
+            if not args.no_boot_iso:
+                boot = bootable_iso.build(Path(report["output"]), report["output_sha256"])
+                print(f"Built boot-ready DVD ISO: {boot}", flush=True)
             if args.card:
                 run("card_patch.py", "--bin", str(ROSTER), "--card", str(args.card))
     except (ValueError, OSError) as error:
         parser.exit(1, f"Build refused: {error}\n")
-    print(f"\nBuilt {report['output']} (build 0x{report['build_id']['value']})")
 
 
 if __name__ == "__main__":

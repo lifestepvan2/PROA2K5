@@ -43,6 +43,65 @@ physical aliases reuse one master, while separate palettes remain separately
 editable. Shared-index crowd variants are quantized jointly.
 Font masters edit atlas artwork only: glyph metrics and layout are preserved.
 
+### Created-player hair
+
+The shared created-player hair sources are exported under `unresolved\hair\`
+(including its subfolders), and can be moved anywhere in the workspace, such
+as `hair\`. Re-export the remaining workspace to add all 112 sources; the
+exporter reads the fingerprinted package separately because the ordinary
+catalogue stops at its padding. Existing masters and their IDs are retained.
+Keep each filename's `__ID` when moving or renaming it. Changes are shared by
+every created player selecting that source and are compiled by the normal build.
+
+The game selects `hairCCSS` with hair-colour byte `CC` and hairstyle selector
+minus one `SS`, then uses it in runtime texture composition. For example,
+colour 3 and hairstyle 5 select `hair0304`. Four additional `hairCC04b` sources
+also exist; their selection is not yet established. Hair materials bind the
+generated `hair` texture, so appearance and UVs must still be checked in game.
+The UI labels are known for slots 0 Black, 1 Brown and 2 Blond; slot 3's label
+and usage have not been established.
+
+Recolour all 28 masters for colour 1, 2 or 3 in one go:
+
+```powershell
+python scripts\haircolour.py --idx 3 --target "#76503A" --dry-run
+python scripts\haircolour.py --idx 3 --target "#76503A"
+```
+
+The target RGB sets the colour of the slot's median visible brightness.
+GIMP-style colourisation retains source brightness variations and transparency;
+`--strength 0.5` blends halfway with the original and `--strength 0` restores
+the originals. It is an approximation, not an exact implementation of GIMP.
+Black slot 0 is not modified. The command
+also recolours the matching `b` source, although its runtime role is unknown.
+Each source stays at its original native dimensions and within its original
+256-colour budget. With the default 256-colour encoding, alpha and RGB are
+preserved through native encoding; an explicit smaller palette may reduce
+colour fidelity or be rejected if it cannot represent all alpha levels.
+
+On first use the command creates `texture_workspace_ISO\_hair_originals` from
+the verified pristine ISO. Override its location with `--iso-source` if needed.
+Later runs always use those originals, so recolouring does not compound. The
+originals are validated on every run; do not edit or remove individual files.
+If the store is damaged, move it aside and rerun with the pristine ISO.
+The originals and recolour state are excluded from texture compilation.
+`--dry-run` validates without writing. Recolouring overwrites the selected
+masters; separately edited masters block the command unless `--force` is given.
+Back up manual artwork before forcing. After reviewing the PNGs, run the
+normal ISO build.
+
+For in-game verification, review a single batch:
+
+1. Make separate, reversible diagnostic builds: one marking `hairCC04`, one
+   marking `hairCC04b`, plus an unchanged control. Keep the same created
+   player, hairstyle 5 and camera settings; test colour bytes 0, 1, 2 and 3.
+   Include styles 1, 10 and 22 with matching non-`b` source names to check
+   whether the behaviour generalises. Compare close and distant views.
+2. Review the batch together: which source and colour byte produces each
+   visible change? Does the `b` edit ever appear? Are colours altered again
+   during composition? Do alpha, shading and near/far views match? Is slot 3
+   selectable or identifiable in the editor? Record unexpected results.
+
 ### Propagated team logos
 
 ```powershell

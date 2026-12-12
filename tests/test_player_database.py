@@ -347,7 +347,7 @@ class PlayerDatabaseTests(unittest.TestCase):
         players = [{"proa_id": pid, "first_name": "A", "last_name": "B", "nationality": "DE"} for pid in (1, 2)]
         with patch.object(scraper, "fetch_html", return_value=""), \
                 patch.object(scraper, "discover_team_ids", return_value=[435]), \
-                patch.object(scraper, "load_json_cache", return_value=players), \
+                patch.object(scraper, "parse_kader_page", return_value=players), \
                 patch.object(scraper, "save_json_cache"), \
                 patch.object(scraper, "collect_player_seasons", return_value={}) as collect, \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -368,17 +368,16 @@ class PlayerDatabaseTests(unittest.TestCase):
             db.apply_overrides(wb, {})
         wb.close()
 
-    def test_old_roster_cache_is_upgraded_from_cached_html(self):
-        old = [{"proa_id": 123, "first_name": "A", "last_name": "B"}]
-        upgraded = [{**old[0], "nationality": "DE"}]
+    def test_roster_is_reparsed_from_cached_html_on_every_run(self):
+        upgraded = [{"proa_id": 123, "first_name": "A", "last_name": "B", "nationality": "DE"}]
         with patch.object(scraper, "fetch_html", return_value="cached team HTML"), \
                 patch.object(scraper, "discover_team_ids", return_value=[435]), \
-                patch.object(scraper, "load_json_cache", return_value=old), \
                 patch.object(scraper, "parse_kader_page", return_value=upgraded) as parse, \
-                patch.object(scraper, "save_json_cache"), \
+                patch.object(scraper, "save_json_cache") as save, \
                 contextlib.redirect_stdout(io.StringIO()):
             result = scraper.scrape_all("2026_2027", no_stats=True, blacklist=set())
         parse.assert_called_once_with("cached team HTML")
+        self.assertIn(unittest.mock.call("2026_2027", "team_435_roster", upgraded), save.call_args_list)
         self.assertEqual(result[435][0]["nationality"], "DE")
 
     def test_spreadsheet_generation_applies_names_defaults_and_overrides(self):
@@ -435,7 +434,7 @@ class PlayerDatabaseTests(unittest.TestCase):
         wb.close()
 
     def test_nat_is_parsed_next_to_pos_and_populates_college(self):
-        html = """<table><tr><th>#</th><th>Vorname</th><th>Nachname</th><th>Geb</th>
+        html = """<table id="kader"><tr><th>#</th><th>Vorname</th><th>Nachname</th><th>Geb</th>
         <th>m</th><th>kg</th><th>Pos</th><th>Nat</th></tr>
         <tr><td>9</td><td><a href="/teams/kader/spieler/123">Test</a></td>
         <td><a href="/teams/kader/spieler/123">Player</a></td><td>02.01.2000</td>
@@ -457,6 +456,20 @@ class PlayerDatabaseTests(unittest.TestCase):
         row = dict(zip([c.value for c in ws[1]], next(ws.iter_rows(min_row=2, values_only=True))))
         self.assertEqual(row["College"], "Germany / United States")
         wb.close()
+
+    def test_roster_parser_excludes_arrivals_and_departures_and_rejects_missing_table(self):
+        headers = "<tr><th>#</th><th>Vorname</th><th>Nachname</th><th>Geb</th><th>m</th><th>kg</th><th>Pos</th><th>Nat</th></tr>"
+        def player_row(pid):
+            return (f'<tr><td>9</td><td><a href="/teams/kader/spieler/{pid}">Test</a></td>'
+                    f'<td><a href="/teams/kader/spieler/{pid}">Player</a></td>'
+                    '<td>02.01.2000</td><td>1,90</td><td>85</td><td>PG</td><td>DE</td></tr>')
+        current = f'<table id="kader">{headers}{player_row(1)}</table>'
+        departures = f'<table id="kader_departure">{headers}{player_row(2)}</table>'
+        arrivals = f'<table id="kader_approach">{headers}{player_row(3)}{player_row(1)}</table>'
+        self.assertEqual([p["proa_id"] for p in scraper.parse_kader_page(departures + current + arrivals)], [1])
+        for html in (departures + arrivals, current + current, f'<table id="kader">{headers}</table>'):
+            with self.subTest(html=html), self.assertRaisesRegex(ValueError, "current-roster|Current-roster"):
+                scraper.parse_kader_page(html)
 
     def test_nationalities_expand_in_english_with_order_and_deduplication(self):
         self.assertEqual(db.expand_nationality("LT / US / DE / DK"),

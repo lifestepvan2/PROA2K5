@@ -160,11 +160,6 @@ def _json_path(season: str, key: str) -> Path:
     return _cache_root(season) / f"{key}.json"
 
 
-def load_json_cache(season: str, key: str) -> Any | None:
-    p = _json_path(season, key)
-    return json.loads(p.read_text("utf-8")) if p.exists() else None
-
-
 def save_json_cache(season: str, key: str, data: Any) -> None:
     _json_path(season, key).write_text(
         json.dumps(data, ensure_ascii=False, indent=2), "utf-8"
@@ -207,13 +202,17 @@ def parse_kader_page(html: str) -> list[dict]:
       proa_id, first_name, last_name, position, secondary_position,
       jersey_number, birth_day, birth_month, birth_year, height_m, weight_kg, nationality.
 
-    Trainer/coach rows have no jersey number and are skipped.
+    Only the current-roster table is used, not arrivals, departures or coaches.
     """
     soup = BeautifulSoup(html, "html.parser")
+    tables = soup.find_all("table", id="kader")
+    if len(tables) != 1:
+        raise ValueError(f"Expected exactly one current-roster table #kader, found {len(tables)}")
+    table = tables[0]
     players: list[dict] = []
     seen_ids: set[int] = set()
 
-    for row in soup.find_all("tr"):
+    for row in table.find_all("tr"):
         cells = row.find_all("td")
         if len(cells) < 7:
             continue
@@ -288,7 +287,6 @@ def parse_kader_page(html: str) -> list[dict]:
                 position = txt
                 break
 
-        table = row.find_parent("table")
         header = [c.get_text(" ", strip=True).lower() for c in table.find("tr").find_all(["th", "td"])]
         if "nat" not in header or header.index("nat") >= len(cells):
             raise ValueError(f"{proa_id}: player roster table is missing the Nat column")
@@ -318,6 +316,8 @@ def parse_kader_page(html: str) -> list[dict]:
             "nationality":        nationality,
         })
 
+    if not players:
+        raise ValueError("Current-roster table #kader contains no players")
     return players
 
 
@@ -570,8 +570,8 @@ def scrape_all(
 
     Returns {proa_team_id: [player_dict, ...]}.
     Each player_dict has vitals (from kader page) merged with stats
-    (from player profile page).  Both layers are cached independently
-    so a partial --refresh can be done by deleting specific cache files.
+    (from player profile page). Cached team HTML is reparsed on each run;
+    a partial refresh can be done by deleting specific cache files.
     """
     rosters: dict[int, list[dict]] = {}
     excluded = load_blacklist() if blacklist is None else blacklist
@@ -588,24 +588,14 @@ def scrape_all(
         display_name = TEAM_MAP[team_id][0]
         roster_key   = f"team_{team_id}_roster"
 
-        cached_roster = None if refresh else load_json_cache(season, roster_key)
-        if cached_roster is not None and any("nationality" not in p for p in cached_roster):
-            html = fetch_html(KADER_URL_TPL.format(team_id=team_id), season,
-                              f"team_{team_id}_kader", refresh=refresh)
-            reparsed = parse_kader_page(html)
-            if not reparsed:
-                raise ValueError(f"{team_id}: could not migrate cached roster's Nat values")
-            cached_roster = reparsed
-            save_json_cache(season, roster_key, cached_roster)
-        if cached_roster is not None:
-            players = cached_roster
-            print(f"  [{team_id:>4}] {display_name:<42} {len(players):>2} player(s) (cached)")
-        else:
-            html    = fetch_html(KADER_URL_TPL.format(team_id=team_id), season,
-                                 f"team_{team_id}_kader", refresh=refresh)
+        html = fetch_html(KADER_URL_TPL.format(team_id=team_id), season,
+                          f"team_{team_id}_kader", refresh=refresh)
+        try:
             players = parse_kader_page(html)
-            save_json_cache(season, roster_key, players)
-            print(f"  [{team_id:>4}] {display_name:<42} {len(players):>2} player(s) scraped")
+        except ValueError as exc:
+            raise ValueError(f"Team {team_id}: {exc}") from exc
+        save_json_cache(season, roster_key, players)
+        print(f"  [{team_id:>4}] {display_name:<42} {len(players):>2} player(s) parsed")
 
         retained = []
         for p in players:

@@ -93,10 +93,15 @@ class RatingModelTests(unittest.TestCase):
         self.assertAlmostEqual(report["teams"]["1"]["average"], 80, delta=.1)
         self.assertEqual(set(first), {1, 2})
 
-    def test_bad_generated_output_is_rejected_before_publication(self):
-        with patch("proa_rating_model.predict_overall", return_value=60), \
-                self.assertRaisesRegex(ValueError, "acceptance failed: overall_bounds"):
-            rate_rosters({1: [player(1)]}, {1: result(8, 3)}, 2026)
+    def test_baseline_acceptance_failures_are_reported_without_stopping_generation(self):
+        with patch("proa_rating_model.predict_overall", return_value=60):
+            generated, report = rate_rosters({1: [player(1)]}, {1: result(8, 3)}, 2026)
+        self.assertIn(1, generated)
+        self.assertFalse(report["baseline"]["checks"]["overall_bounds"])
+        self.assertFalse(report["baseline"]["checks"]["team_calibration"])
+        self.assertIn("Baseline: Rating acceptance failed: overall_bounds", report["warnings"])
+        self.assertIn("Baseline: Rating acceptance failed: team_calibration", report["warnings"])
+        self.assertTrue(any("Shooting-adjusted" in warning for warning in report["warnings"]))
 
     def test_shooting_drift_is_reported_without_refitting_other_attributes(self):
         source = player(1)

@@ -40,7 +40,7 @@ MANIFEST = "_iso_logos.json"
 SEEDS = ROOT / "data" / "texture_map" / "logo_iso_defaults.json"
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".tga", ".webp"}
 TOKEN = re.compile(r"__([0-9a-f]{8})$", re.IGNORECASE)
-DERIVED_DIRS = {"_encoded", "_legacy_pcsx2", "_retired_visual_sort", "_stitched", "_videos"}
+DERIVED_DIRS = {"_encoded", "_hair_originals", "_legacy_pcsx2", "_retired_visual_sort", "_stitched", "_videos"}
 
 
 def csv_rows(path: Path) -> list[dict]:
@@ -400,10 +400,13 @@ def prepare(stream, workspace: Path = DEFAULT_WS, court_edits: list | None = Non
         if row["layout"] == "linear-shared-indices":
             shared_edits[offset].append((row, master))
             continue
+        hair_palette = (row["asset_hash"] == "cc75b6d5"
+                        and len(np.unique(np.asarray(master.convert("RGBA")).reshape(-1, 4), axis=0)) <= 256)
         encoded, report, preview = encode(
             target, row["system"], row["video"], row["descriptor"], row["descriptor_offsets"], master,
             palette_colors=policy["palette_colors"].get(row["id"], palette_colors),
-            preserve_transparent_rgb=row["group"] == "players" and row["texture"] in ("face", "arm", "neck"))
+            preserve_transparent_rgb=(hair_palette or
+                                      row["group"] == "players" and row["texture"] in ("face", "arm", "neck")))
         resources[offset][3] = encoded
         reports.append({"id": row["id"], "asset": row["asset"], "texture": row["texture"], "resource_offset": offset,
                         "group": row["group"], "slot": row["slot"], "path": str(path), **report})

@@ -13,6 +13,14 @@ from rating_map_2k5 import ATTR_OFFSETS
 
 
 class BuildTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(build.bootable_iso, "check_patcher")
+        self.check_boot_patcher = patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(build.bootable_iso, "build", return_value=Path("built_fdvdb.iso"))
+        self.build_boot_iso = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_stale_cached_arena_mapping_rebuilds_roster_without_face_matching(self):
         cache = MagicMock()
         cache.root = Path("root")
@@ -41,7 +49,8 @@ class BuildTests(unittest.TestCase):
             workspace.mkdir()
             for name in ("_iso_logos.json", "_iso_uniforms.json", "_iso_textures.json"):
                 (workspace / name).touch()
-            report = {"output": "built.iso", "build_id": {"value": "0123456789abcdef"}, "logos": {}}
+            report = {"output": "built.iso", "output_sha256": "output-hash",
+                      "build_id": {"value": "0123456789abcdef"}, "logos": {}}
             portraits = {"generated": 1, "placeholders": 0, "missing_headshots": [], "suppressed_portraits": []}
             with patch.object(sys, "argv", ["build.py", "--season", "2027_2028", "--no-cache"]), \
                     patch.object(build, "ROOT", root), \
@@ -64,6 +73,7 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(run.call_args_list[1].args, ("crop_headshots.py", "--season", "2027_2028"))
             self.assertTrue(all("--suppress-non-proa" in call.args for call in run.call_args_list
                                 if call.args[0] == "build_roster.py"))
+            self.build_boot_iso.assert_called_once_with(Path("built.iso"), "output-hash")
 
     def test_keep_non_proa_flag_disables_both_roster_resets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -83,7 +93,8 @@ class BuildTests(unittest.TestCase):
                     patch.object(build.portrait_iso, "populate", return_value={"generated": 0, "placeholders": 0,
                                                                             "missing_headshots": [], "suppressed_portraits": []}), \
                     patch.object(build.season_iso, "build_named",
-                                 return_value={"output": "built.iso", "build_id": {"value": "0"}}), \
+                                 return_value={"output": "built.iso", "output_sha256": "hash",
+                                               "build_id": {"value": "0"}}), \
                     contextlib.redirect_stdout(io.StringIO()):
                 build.main()
             calls = [call for call in run.call_args_list if call.args[0] == "build_roster.py"]
@@ -119,7 +130,8 @@ class BuildTests(unittest.TestCase):
                                  return_value={"masters": 1, "players": 1, "master_ids": ["s1"]}) as skins, \
                     patch.object(build.portrait_iso, "populate", return_value=portraits) as photos, \
                     patch.object(build.season_iso, "build_named",
-                                 return_value={"output": "built.iso", "build_id": {"value": "0"}}) as publish, \
+                                 return_value={"output": "built.iso", "output_sha256": "hash",
+                                               "build_id": {"value": "0"}}) as publish, \
                     contextlib.redirect_stdout(io.StringIO()):
                 build.main()
                 build.main()
@@ -132,6 +144,49 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(run.call_count, 12)
                 self.assertEqual(publish.call_count, 3)
                 self.assertIn("--rematch", run.call_args_list[-2].args)
+                self.assertEqual(self.build_boot_iso.call_count, 3)
+
+    def test_skip_boot_iso_is_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "clean.iso"
+            source.touch()
+            workspace = root / "native"
+            workspace.mkdir()
+            for name in ("_iso_logos.json", "_iso_uniforms.json", "_iso_textures.json"):
+                (workspace / name).touch()
+            report = {"output": "built.iso", "build_id": {"value": "0"}}
+            with patch.object(sys, "argv", ["build.py", "--no-boot-iso"]), \
+                    patch.object(build, "SOURCE", source), patch.object(build, "ROOT", root), \
+                    patch.object(build.texture_iso_workspace, "DEFAULT_WS", workspace), \
+                    patch.object(build, "prepare_assets"), \
+                    patch.object(build.season_iso, "build_named", return_value=report), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                build.main()
+            self.check_boot_patcher.assert_not_called()
+            self.build_boot_iso.assert_not_called()
+
+    def test_failed_boot_patch_never_writes_card(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "clean.iso"
+            source.touch()
+            workspace = root / "native"
+            workspace.mkdir()
+            for name in ("_iso_logos.json", "_iso_uniforms.json", "_iso_textures.json"):
+                (workspace / name).touch()
+            report = {"output": "built.iso", "output_sha256": "hash", "build_id": {"value": "0"}}
+            self.build_boot_iso.side_effect = ValueError("boot verification failed")
+            with patch.object(sys, "argv", ["build.py", "--card", "copy.ps2"]), \
+                    patch.object(build, "SOURCE", source), patch.object(build, "ROOT", root), \
+                    patch.object(build.texture_iso_workspace, "DEFAULT_WS", workspace), \
+                    patch.object(build, "prepare_assets"), patch.object(build, "run") as run, \
+                    patch.object(build.subprocess, "run", return_value=MagicMock(stdout="")), \
+                    patch.object(build.season_iso, "build_named", return_value=report), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    build.main()
+            run.assert_not_called()
 
     def test_workbook_change_during_face_preparation_refuses_final_roster(self):
         with tempfile.TemporaryDirectory() as directory:

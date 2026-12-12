@@ -1,13 +1,29 @@
+import hashlib
+import io
 import json
+import sqlite3
+import struct
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from PIL import Image
 
 import test_uniform_iso_workspace as fixtures
+import test_texture_catalogue as catalogue_fixtures
 import remaining_texture_workspace as remaining
 import texture_iso_workspace as native
 import uniform_iso_workspace as uniforms
+
+
+def hair_chunk():
+    source, system, video = catalogue_fixtures.texture()
+    data = bytearray(source[:48] + b"\0" * 16 + source[48:system] + source[system:])
+    catalogue_fixtures.pointer(data, 20, 64)
+    data[32:50] = "hair0004\0".encode("utf-16le")
+    system += 16
+    header = (b"TXTR", len(data), system, video, 0, 0, 0, 0)
+    return struct.pack("<4s7I", *header) + data, header, bytes(data)
 
 
 class RemainingTextureTests(unittest.TestCase):
@@ -108,6 +124,65 @@ class RemainingTextureTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "verified pristine"):
                 self.export()
         self.assertFalse((self.workspace / remaining.MANIFEST).exists())
+
+    def test_created_hair_padding_preserves_duplicate_names_and_distinct_ordinals(self):
+        chunk, _, _ = hair_chunk()
+        package = chunk + b"\0" * 16 + chunk
+        asset = {"asset": "hash:cc75b6d5", "entry_index": 0, "iso_offset": 0,
+                 "asset_size": len(package)}
+        with patch.object(remaining, "HAIR_SHA256", hashlib.sha256(package).hexdigest()), \
+             patch.object(remaining, "HAIR_GAPS", {len(chunk): 16}), \
+             patch.object(remaining, "HAIR_COUNT", 2):
+            rows = remaining.created_hair_resources(io.BytesIO(package), asset)
+            self.assertEqual([(r["ordinal"], r["name"], r["chunk_offset"]) for r in rows],
+                             [(0, "hair0004", 0), (1, "hair0004", len(chunk) + 16)])
+            with self.assertRaisesRegex(ValueError, "fingerprint"):
+                remaining.created_hair_resources(io.BytesIO(package[:-1] + b"x"), asset)
+        bad = chunk + b"\0" * 15 + b"x" + chunk
+        with patch.object(remaining, "HAIR_SHA256", hashlib.sha256(bad).hexdigest()), \
+             patch.object(remaining, "HAIR_GAPS", {len(chunk): 16}), \
+             patch.object(remaining, "HAIR_COUNT", 2):
+            with self.assertRaisesRegex(ValueError, "padding"):
+                remaining.created_hair_resources(io.BytesIO(bad), asset)
+        truncated = package[:-1]
+        with patch.object(remaining, "HAIR_SHA256", hashlib.sha256(truncated).hexdigest()), \
+             patch.object(remaining, "HAIR_GAPS", {len(chunk): 16}), \
+             patch.object(remaining, "HAIR_COUNT", 2):
+            with self.assertRaisesRegex(ValueError, "Invalid created hair resource"):
+                remaining.created_hair_resources(io.BytesIO(truncated),
+                                                 {**asset, "asset_size": len(truncated)})
+
+    def test_old_catalogue_expands_hair_and_reexport_preserves_edits(self):
+        chunk, header, body = hair_chunk()
+        package = chunk + b"\0" * 16 + chunk
+        original_size = self.source.stat().st_size
+        with self.source.open("ab") as file:
+            file.write(package)
+        with closing(sqlite3.connect(self.cache)) as connection, connection:
+            connection.execute("INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?)", (
+                remaining.HAIR_ASSET, 1, "hash:cc75b6d5", original_size, len(package),
+                hashlib.sha256(package).hexdigest(), "{}", "opaque-tail", "padding"))
+            remaining.add_resource(connection, remaining.HAIR_ASSET, 0, header, 0, body)
+        entries = {int(self.key, 16): (0, original_size),
+                   int(remaining.HAIR_ASSET, 16): (original_size, len(package))}
+        with patch.object(native, "read_archive", return_value=entries), \
+             patch.object(remaining, "HAIR_SHA256", hashlib.sha256(package).hexdigest()), \
+             patch.object(remaining, "HAIR_GAPS", {len(chunk): 16}), \
+             patch.object(remaining, "HAIR_COUNT", 2):
+            self.export()
+            rows = [r for r in remaining.load_manifest(self.workspace)["sources"]
+                    if r["asset_hash"] == remaining.HAIR_ASSET]
+            self.assertEqual([r["ordinal"] for r in rows], [0, 1])
+            self.assertNotEqual(rows[0]["id"], rows[1]["id"])
+            master = self.workspace / rows[1]["path"]
+            Image.new("RGBA", (2, 2), (23, 45, 67, 255)).save(master)
+            before = master.read_bytes()
+            self.export()
+            self.assertEqual(master.read_bytes(), before)
+            with self.source.open("rb") as stream:
+                patches, _ = native.prepare(stream, self.workspace)
+            self.assertEqual(len(patches), 2)  # Legacy uniform and edited hair.
+            self.assertIn(original_size + len(chunk) + 16 + 32, [p[0] for p in patches])
 
 
 if __name__ == "__main__":
